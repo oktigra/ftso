@@ -3937,13 +3937,15 @@ await check('лимит размера и профиль назначения с
   try { up.validateUpload({ buffer: big, filename: 'foto.png', profile: 'gallery' }); } catch (e) { err = e; }
   assert(err && /больше/.test(err.message), 'превышение лимита размера не поймано');
 
-  // Профиль решает, что можно: в галерею PDF нельзя, в документы — нельзя картинку.
+  // Профиль решает, что можно: в галерею PDF и документ Office нельзя. В документы Федерации
+  // картинка-скан с 01.12.2026 можно (сканы устава), исполняемое и нераспознанное — нет.
   let g = null;
   try { up.validateUpload({ buffer: PDF, filename: 'a.pdf', profile: 'gallery' }); } catch (e) { g = e; }
   assert(g && /тип файла/.test(g.message), 'PDF пролез в галерею');
+  eq(up.validateUpload({ buffer: JPEG, filename: 'scan.jpg', profile: 'documents' }).kind, 'image', 'скан JPEG в документы должен проходить');
   let d = null;
-  try { up.validateUpload({ buffer: JPEG, filename: 'a.jpg', profile: 'documents' }); } catch (e) { d = e; }
-  assert(d, 'картинка пролезла в раздел документов');
+  try { up.validateUpload({ buffer: fileOf('<html>'), filename: 'a.pdf', profile: 'documents' }); } catch (e) { d = e; }
+  assert(d && /не распознан/.test(d.message), 'нераспознанный файл пролез в раздел документов');
   eq(up.validateUpload({ buffer: JPEG, filename: 'a.jpg', profile: 'gallery' }).kind, 'image', 'JPEG в галерею должен проходить');
   let empty = null;
   try { up.validateUpload({ buffer: Buffer.alloc(0), filename: 'a.pdf', profile: 'documents' }); } catch (e) { empty = e; }
@@ -5372,7 +5374,7 @@ await check('публичный файл отдаётся защищённым �
   const add = await http('/admin/library/documents', {
     method: 'POST',
     multipart: {
-      fields: { _csrf, title: 'Устав (приёмка)', category: 'Уставные документы' },
+      fields: { _csrf, title: 'Устав (приёмка)', category: 'Учредительные документы' },
       files: [{ field: 'file', filename: 'ustav.pdf', type: 'application/pdf', buffer: PDF }],
     },
     jar,
@@ -5402,6 +5404,104 @@ await check('публичный файл отдаётся защищённым �
     eq((await http(`/files/${pending.upload_id}`)).status, 404, 'документ с модерации отдан публично');
   }
   return `публичный документ 200 + attachment + nosniff, статикой не отдаётся; файл с модерации ${pending ? 'закрыт' : '(нет в наличии)'}`;
+});
+
+// ---------------------------------------------------------------------------
+// Документы Федерации (01.12.2026): бухгалтер не мог загрузить учредительные документы —
+// разбор обрывал файл на 10 МБ при обещанных 20, сканы-картинки не принимались,
+// категория печаталась руками, документ нельзя было исправить.
+// ---------------------------------------------------------------------------
+await check('документы Федерации: категория из списка, скан картинкой, файл до 20 МБ, «Изменить» с новой редакцией', async () => {
+  const { jar } = await login(ADMIN.user, ADMIN.pass);
+  const lib = (await http('/admin/library', { jar })).text;
+  const _csrf = tokenFrom(lib);
+  const { FEDERATION_DOC_CATEGORIES } = await import('./server/lib/content.mjs');
+  // Форма: категория — выпадающий список; предел файла напечатан и отдан скрипту.
+  assert(/<select id="doc-cat" name="category"/.test(lib), 'категория документа — не список');
+  for (const c of FEDERATION_DOC_CATEGORIES) assert(lib.includes(`<option value="${c}">`), `в списке категорий нет «${c}»`);
+  const docLimit = up.uploadLimitMb('documents', config.upload.maxMb);
+  assert(lib.includes(`id="doc-file" name="file" type="file" required aria-describedby="doc-hint" accept=`), 'нет поля файла документа');
+  assert(new RegExp(`id="doc-file"[^>]*data-max-file-mb="${docLimit}"`).test(lib), 'форма документа не знает свой предел файла');
+  assert(lib.includes(`до ${docLimit} МБ`), 'предел файла не напечатан в подсказке');
+  assert(/data-max-file-mb/.test(readFileSync(resolve(HERE, 'public/js/app.js'), 'utf8')), 'в app.js нет проверки размера одного файла');
+
+  const post = (fields, files, path = '/admin/library/documents') =>
+    http(path, { method: 'POST', jar, multipart: { fields: { _csrf, ...fields }, files } });
+  const uploadsCount = () => db.prepare('SELECT COUNT(*) AS n FROM uploads').get().n;
+  const docBy = (title) => db.prepare('SELECT * FROM federation_documents WHERE title = ?').get(title);
+
+  // Категория не из списка — документа нет, файл не осиротел.
+  const before = uploadsCount();
+  await post({ title: 'Мимо списка', category: 'Какая-то своя' }, [{ field: 'file', filename: 'x.pdf', type: 'application/pdf', buffer: PDF }]);
+  assert(!docBy('Мимо списка'), 'принята категория не из списка');
+  eq(uploadsCount(), before, 'после отказа в категории файл остался на диске');
+
+  // Скан картинкой: принимается, служебные данные снимка срезаны, лист A4 остаётся читаемым.
+  const scan = await sharpLib({ create: { width: 2480, height: 3508, channels: 3, background: '#ffffff' } })
+    .jpeg().withExif({ IFD0: { Make: 'ScanCam' } }).toBuffer();
+  eq((await post({ title: 'Устав скан (приёмка)', category: 'Учредительные документы' }, [{ field: 'file', filename: 'ustav.jpg', type: 'image/jpeg', buffer: scan }])).status, 302, 'скан');
+  const scanDoc = docBy('Устав скан (приёмка)');
+  assert(scanDoc, 'скан-картинка не принята в документы');
+  const scanRow = db.prepare('SELECT * FROM uploads WHERE id = ?').get(scanDoc.upload_id);
+  eq(scanRow.kind, 'image', 'скан сохранён не картинкой');
+  const meta = await sharpLib(readFileSync(resolve(UPLOAD_DIR, scanRow.stored_name))).metadata();
+  assert(!meta.exif, 'у скана не срезаны служебные данные снимка');
+  eq(`${meta.width}x${meta.height}`, '2480x3508', 'скан A4 300 dpi ужат — мелкий текст станет нечитаемым');
+
+  // Файл больше 10 МБ, но в пределах 20 — проходит (раньше разбор обрывал его на 10).
+  const big = Buffer.concat([Buffer.from('%PDF-1.7\n', 'latin1'), Buffer.alloc(15 * 1024 * 1024, 0x20)]);
+  eq((await post({ title: 'Учредительный договор (приёмка)', category: 'Учредительные документы' }, [{ field: 'file', filename: 'dogovor.pdf', type: 'application/pdf', buffer: big }])).status, 302, '15 МБ');
+  assert(docBy('Учредительный договор (приёмка)'), 'PDF на 15 МБ не принят, хотя раздел обещает 20');
+  // Больше 20 — отказ с понятным текстом, без записи.
+  const huge = Buffer.concat([Buffer.from('%PDF-1.7\n', 'latin1'), Buffer.alloc(21 * 1024 * 1024, 0x20)]);
+  const hb = uploadsCount();
+  const rej = await post({ title: 'Слишком большой (приёмка)', category: 'Прочее' }, [{ field: 'file', filename: 'huge.pdf', type: 'application/pdf', buffer: huge }]);
+  eq(rej.status, 302, 'перевес отвечает редиректом с ошибкой');
+  assert(!docBy('Слишком большой (приёмка)'), 'принят файл больше 20 МБ');
+  eq(uploadsCount(), hb, 'перевес оставил запись загрузки');
+  const msg = (await http('/admin/library', { jar })).text;
+  assert(/больше 20 МБ/.test(msg), 'нет понятного сообщения о пределе 20 МБ');
+
+  // Публично: учредительные — на «О Федерации» и в «Документах», тип плитки — по файлу.
+  const fed = (await http('/federation')).text;
+  assert(fed.includes('Устав скан (приёмка)') && fed.includes('Учредительный договор (приёмка)'), 'учредительных документов нет на «О Федерации»');
+  const docs = (await http('/documents')).text;
+  assert(/<span class="doc-item__type" aria-hidden="true">JPG<\/span>/.test(docs), 'плитка скана не подписана JPG');
+  const order = FEDERATION_DOC_CATEGORIES.map((c) => docs.indexOf(`<h2>${c}</h2>`)).filter((i) => i >= 0);
+  eq(order.join(','), [...order].sort((a, b) => a - b).join(','), 'группы документов не в порядке списка категорий');
+
+  // «Изменить» без файла: меняются заголовок и категория, файл тот же.
+  const upd = `/admin/library/documents/${scanDoc.id}/update`;
+  eq((await post({ title: 'Устав (скан, приёмка)', category: 'Прочее' }, [], upd)).status, 302, 'изменение');
+  const renamed = db.prepare('SELECT * FROM federation_documents WHERE id = ?').get(scanDoc.id);
+  eq(`${renamed.title}|${renamed.category}|${renamed.upload_id}`, `Устав (скан, приёмка)|Прочее|${scanDoc.upload_id}`, 'изменение заголовка и категории');
+  // «Изменить» с файлом: новая редакция заменяет прежнюю, прежняя удалена с диска.
+  eq((await post({ title: 'Устав (скан, приёмка)', category: 'Учредительные документы' }, [{ field: 'file', filename: 'ustav-2026.pdf', type: 'application/pdf', buffer: PDF }], upd)).status, 302, 'новая редакция');
+  const replaced = db.prepare('SELECT * FROM federation_documents WHERE id = ?').get(scanDoc.id);
+  assert(replaced.upload_id !== scanDoc.upload_id, 'файл не заменён новой редакцией');
+  assert(!db.prepare('SELECT 1 FROM uploads WHERE id = ?').get(scanDoc.upload_id), 'прежняя редакция осталась в базе');
+  assert(!existsSync(resolve(UPLOAD_DIR, scanRow.stored_name)), 'прежняя редакция осталась на диске');
+  eq((await http(`/files/${replaced.upload_id}`)).status, 200, 'новая редакция не отдаётся');
+  eq((await http(`/files/${scanDoc.upload_id}`)).status, 404, 'прежняя редакция всё ещё отдаётся');
+  // Неудачное изменение с файлом: документ прежний, присланный файл не осиротел.
+  const fb = uploadsCount();
+  await post({ title: 'Устав (скан, приёмка)', category: 'Не из списка' }, [{ field: 'file', filename: 'v3.pdf', type: 'application/pdf', buffer: PDF }], upd);
+  eq(db.prepare('SELECT upload_id FROM federation_documents WHERE id = ?').get(scanDoc.id).upload_id, replaced.upload_id, 'неудачное изменение заменило файл');
+  eq(uploadsCount(), fb, 'неудачное изменение оставило файл на диске');
+  // Старый документ со своей категорией (загружен до списка) редактируется, категория сохраняется.
+  const legacy = await up.storeUpload(db, { buffer: PDF, filename: 'old.pdf', profile: 'documents', dir: UPLOAD_DIR });
+  const legacyId = Number(db.prepare("INSERT INTO federation_documents (title, category, upload_id) VALUES ('Старый (приёмка)', 'Уставные документы', ?)").run(legacy.id).lastInsertRowid);
+  assert((await http('/admin/library', { jar })).text.includes('<option value="Уставные документы" selected>'), 'старая категория пропала из выбора');
+  await post({ title: 'Старый (приёмка, правка)', category: 'Уставные документы' }, [], `/admin/library/documents/${legacyId}/update`);
+  eq(db.prepare('SELECT title FROM federation_documents WHERE id = ?').get(legacyId).title, 'Старый (приёмка, правка)', 'старый документ не редактируется');
+
+  // Уборка.
+  for (const t of ['Устав (скан, приёмка)', 'Учредительный договор (приёмка)', 'Старый (приёмка, правка)']) {
+    const row = docBy(t);
+    if (row) { db.prepare('DELETE FROM federation_documents WHERE id = ?').run(row.id); up.deleteUpload(db, row.upload_id, UPLOAD_DIR); }
+  }
+  db.prepare('DELETE FROM write_attempts').run();
+  return `список категорий; скан 2480×3508 без служебных данных; 15 МБ принят, 21 МБ — отказ; правка без файла и с новой редакцией; старая категория сохраняется; предел на форме ${docLimit} МБ`;
 });
 
 await check('согласование старой заявки с файлами переносит документы на карточку турнира', async () => {

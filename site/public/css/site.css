@@ -984,6 +984,8 @@ html[data-theme="dark"] .flash--error{color:#ff9b9b;}
 .log-list{list-style:none; padding:0; margin:0; display:flex; flex-direction:column; gap:.5rem; font-size:.9rem;}
 .log-list li{color:var(--muted); border-bottom:1px solid var(--border); padding-bottom:.5rem;}
 .log-list code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace; color:var(--text);}
+/* «Изменить» у документа в админке: раскрывается под строкой, форма — во всю ширину. */
+.log-list .doc-edit{padding:.3rem 0 0; border-top:0;} .log-list .doc-edit summary{color:var(--primary);} .log-list .doc-edit .stacked-form{margin-top:.6rem; color:var(--text);}
 .legal-body{max-width:70ch; display:flex; flex-direction:column; gap:1rem;}
 .legal-body h2{font-size:1.2rem; margin-top:.75rem;}
 .legal-body h3{font-size:1.02rem; margin-top:.25rem;}

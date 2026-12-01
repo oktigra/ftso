@@ -409,14 +409,54 @@ export function attachRequestFiles(db, requestId, tournamentId) {
 
 // --- документы Федерации и галерея ----------------------------------------
 
+/**
+ * Категории документов Федерации — список, а не свободный ввод (01.12.2026): категорию
+ * печатали руками, опечатка давала отдельную группу, а на «О Федерации» документ
+ * попадал, только если в категории случайно оказалось «устав» или «учредит».
+ * «Регламенты» и «Бланки» — те же, что у стартовых документов. Порядок — порядок групп
+ * в разделе «Документы».
+ */
+export const FEDERATION_DOC_CATEGORIES = ['Учредительные документы', 'Регламенты', 'Бланки', 'Отчёты', 'Прочее'];
+
+/** Категория, документы которой показываются на странице «О Федерации». */
+export const FOUNDING_DOC_CATEGORY = FEDERATION_DOC_CATEGORIES[0];
+
+/**
+ * Выбор категории: список плюс категории, которые уже есть в базе (документы,
+ * загруженные до списка, сохраняют свою категорию, и её можно выбрать снова).
+ */
+export function documentCategories(db) {
+  const used = db.prepare('SELECT DISTINCT category FROM federation_documents ORDER BY category').all().map((r) => r.category);
+  return [...FEDERATION_DOC_CATEGORIES, ...used.filter((c) => !FEDERATION_DOC_CATEGORIES.includes(c))];
+}
+
 export function federationDocuments(db) {
-  return db
+  const rows = db
     .prepare(
-      `SELECT d.id, d.title, d.category, u.id AS upload_id, u.original_name, u.mime, u.size_bytes
+      `SELECT d.id, d.title, d.category, d.created_at, u.id AS upload_id, u.original_name, u.mime, u.size_bytes
          FROM federation_documents d JOIN uploads u ON u.id = d.upload_id
-        ORDER BY d.category, d.id DESC`,
+        ORDER BY d.id DESC`,
     )
     .all();
+  // Группы — в порядке списка категорий, прочие (старые) — после, по алфавиту.
+  const order = documentCategories(db);
+  return rows.sort((a, b) => order.indexOf(a.category) - order.indexOf(b.category));
+}
+
+/** Документы, сгруппированные по категориям: [[категория, [документы]], …] в порядке списка. */
+export function groupDocuments(rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    if (!groups.has(row.category)) groups.set(row.category, []);
+    groups.get(row.category).push(row);
+  }
+  return [...groups.entries()];
+}
+
+/** Подпись типа файла для плитки документа: PDF, DOCX, JPG… — по расширению сохранённого имени. */
+export function fileTypeLabel(originalName) {
+  const m = /\.([a-z0-9]{2,5})$/i.exec(String(originalName || ''));
+  return m ? m[1].toUpperCase() : 'файл';
 }
 
 /** Снимки галереи; с { tournamentId } — только привязанные к этому соревнованию (карточка турнира). */
@@ -454,10 +494,12 @@ export function isPubliclyVisibleUpload(db, uploadId) {
   return Boolean(row);
 }
 
-export function documentInput(body) {
+export function documentInput(body, db) {
+  const category = str(body.category, 'Категория', { max: 80 });
+  if (!documentCategories(db).includes(category)) throw new ValidationError('Категория: выберите из списка');
   return {
     title: str(body.title, 'Заголовок', { max: 200 }),
-    category: str(body.category, 'Категория', { max: 80 }),
+    category,
   };
 }
 

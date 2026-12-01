@@ -46,7 +46,7 @@
           <% group[1].forEach(function (d) { %>
             <li>
               <a class="doc-item" href="/files/<%= d.upload_id %>">
-                <span class="doc-item__type" aria-hidden="true">файл</span>
+                <span class="doc-item__type" aria-hidden="true"><%= fileTypeLabel(d.original_name) %></span>
                 <span class="doc-item__body">
                   <span class="doc-item__title"><%= d.title %></span>
                   <span class="doc-item__meta"><%= Math.max(1, Math.round(d.size_bytes / 1024)) %> КБ</span>

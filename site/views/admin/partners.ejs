@@ -22,7 +22,7 @@
       <div class="field"><label for="p-name">Название</label><input id="p-name" name="name" maxlength="120" required></div>
       <div class="field"><label for="p-url">Ссылка на сайт</label><input id="p-url" name="url" type="url" maxlength="300" placeholder="https://"></div>
       <div class="field"><label for="p-sort">Сортировка</label><input id="p-sort" name="sort" inputmode="numeric" maxlength="4" value="100"></div>
-      <div class="field"><label for="p-logo">Логотип</label><input id="p-logo" type="file" name="logo" accept="image/*"></div>
+      <div class="field"><label for="p-logo">Логотип</label><input id="p-logo" type="file" name="logo" accept="image/*" data-max-file-mb="<%= uploadLimits.gallery %>" data-max-mb="<%= uploadLimits.total %>"></div>
       <button class="btn btn--primary btn--small" type="submit">Добавить</button>
     </form>
   </div>
@@ -40,7 +40,7 @@
             <tr>
               <td class="dir-photo">
                 <% if (p.logo_upload_id) { %><img src="/partners/<%= p.id %>/logo?v=<%= p.logo_upload_id %>" alt="" width="120" height="48" style="object-fit:contain"><% } else { %><span class="muted">нет</span><% } %>
-                <input form="logo-<%= p.id %>" type="file" name="logo" accept="image/*" aria-label="Файл логотипа">
+                <input form="logo-<%= p.id %>" type="file" name="logo" accept="image/*" aria-label="Файл логотипа" data-max-file-mb="<%= uploadLimits.gallery %>" data-max-mb="<%= uploadLimits.total %>">
                 <button class="btn btn--secondary btn--small" type="submit" form="logo-<%= p.id %>">Загрузить</button>
               </td>
               <td><input form="edit-<%= p.id %>" name="name" value="<%= p.name %>" maxlength="120" required></td>

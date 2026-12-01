@@ -89,17 +89,35 @@ export function sniffType(buf) {
   return null;
 }
 
+// Потолок стороны скана документа: лист A4 при 300 dpi.
+export const SCAN_MAX_SIDE = 3508;
+
 // Наборы разрешённого — по НАЗНАЧЕНИЮ загрузки, а не по маршруту.
 export const UPLOAD_PROFILES = {
   // Документы турнира: положение, сетка, протокол.
   'tournament-doc': { kinds: ['pdf', 'document', 'image'], maxBytes: 10 * 1024 * 1024 },
   // Галерея и любые картинки витрины.
   gallery: { kinds: ['image'], maxBytes: 8 * 1024 * 1024 },
-  // Раздел «Документы» федерации.
-  documents: { kinds: ['pdf', 'document'], maxBytes: 20 * 1024 * 1024 },
+  // Раздел «Документы» федерации. Сканы (устав, свидетельства) часто сняты картинкой —
+  // принимаем и их (01.12.2026: бухгалтер не мог загрузить учредительные документы).
+  // imageMaxSide — потолок стороны картинки: скан листа A4 при 300 dpi — 3508 px; ужать
+  // его до витринных 1600 значит сделать мелкий шрифт нечитаемым.
+  documents: { kinds: ['pdf', 'document', 'image'], maxBytes: 20 * 1024 * 1024, imageMaxSide: SCAN_MAX_SIDE },
   // Закрытые документы федерации (только super-admin): сканы могут быть картинками.
-  'internal-doc': { kinds: ['pdf', 'document', 'image'], maxBytes: 20 * 1024 * 1024 },
+  'internal-doc': { kinds: ['pdf', 'document', 'image'], maxBytes: 20 * 1024 * 1024, imageMaxSide: SCAN_MAX_SIDE },
 };
+
+/**
+ * Предел одного файла в МБ — тот, что реально пройдёт: меньшее из предела профиля и
+ * потолка тела запроса на прокси (config.upload.maxMb). Его печатают формы и по нему
+ * браузер не даёт отправить перевес; сервер проверяет то же число (maxBytes профиля).
+ */
+export function uploadLimitMb(profile, proxyMb) {
+  const rules = UPLOAD_PROFILES[profile];
+  if (!rules) throw new Error(`неизвестный профиль загрузки: ${profile}`);
+  const own = rules.maxBytes / 1024 / 1024;
+  return proxyMb > 0 ? Math.min(own, proxyMb) : own;
+}
 
 const OOXML_EXTS = { docx: 'docx', xlsx: 'xlsx', pptx: 'pptx' };
 
@@ -221,7 +239,9 @@ export async function storeUpload(db, { buffer, filename, profile, meta, uploade
   let mime = checked.mime;
   let ext = checked.ext;
   if (checked.kind === 'image') {
-    const normalized = await normalizeImage(buffer, checked.mime);
+    const normalized = await normalizeImage(buffer, checked.mime, {
+      maxSide: UPLOAD_PROFILES[profile].imageMaxSide || IMAGE_MAX_SIDE,
+    });
     data = normalized.buffer;
     mime = normalized.mime;
     ext = normalized.ext;

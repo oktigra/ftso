@@ -38,6 +38,8 @@ import {
   tournamentMatches,
   tournamentFiles,
   federationDocuments,
+  groupDocuments,
+  fileTypeLabel,
   galleryItems,
   isPubliclyVisibleUpload,
   ENTRY_STATUSES,
@@ -281,16 +283,11 @@ export default function mountPublic(app, { db, config, limitFeedback }) {
   });
 
   app.get('/documents', (req, res) => {
-    const rows = federationDocuments(db);
-    // Группировка по категориям — на сервере: шаблону остаётся только вывод.
-    const byCategory = new Map();
-    for (const row of rows) {
-      if (!byCategory.has(row.category)) byCategory.set(row.category, []);
-      byCategory.get(row.category).push(row);
-    }
+    // Группировка по категориям — на сервере, в порядке списка категорий: шаблону остаётся только вывод.
     res.render('documents', {
       title: 'Документы — ФТСО',
-      groups: [...byCategory.entries()],
+      groups: groupDocuments(federationDocuments(db)),
+      fileTypeLabel,
       // Регистрационные документы из открытых реестров — из кода, не из библиотеки.
       publicDocuments: PUBLIC_DOCUMENTS,
       section: sectionFor('/documents'),
