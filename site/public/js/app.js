@@ -491,14 +491,26 @@
     var fit = function () {
       if (window.matchMedia('(max-width: 720px)').matches) { grid.style.removeProperty('--cal-bar-h'); return; }
       grid.style.removeProperty('--cal-bar-h');
+      // Высота — точная, с долями пикселя, и вместе с реальными отступами полосы: offsetHeight
+      // округляет (44,4 → 44), а отступ сверху — .45rem = 7,2px, не 7. Недостача в полпикселя
+      // на дорожку растягивала занятые недели: при шести дорожках клетки расходились на 2,8px
+      // (приёмка, 01.12.2026). Размер берётся из стилей, не из getBoundingClientRect: у полос
+      // анимация появления через transform, она искажала бы замер.
       var h = 0;
-      bars.forEach(function (b) { h = Math.max(h, b.offsetHeight); });
-      if (h) grid.style.setProperty('--cal-bar-h', (h + 7) + 'px'); // 7px — верхний отступ полосы
+      bars.forEach(function (b) {
+        var cs = getComputedStyle(b);
+        var v = parseFloat(cs.height) + parseFloat(cs.marginTop) + parseFloat(cs.marginBottom);
+        if (v > h) h = v; // скрытая полоса даёт NaN — не в счёт
+      });
+      if (h) grid.style.setProperty('--cal-bar-h', Math.ceil(h * 100) / 100 + 'px');
       // Корт — по реальной форме ячейки: выше, чем шире → вертикальный.
       var cell = grid.querySelector('.cal__cell[data-day]');
       if (cell) { var r = cell.getBoundingClientRect(); grid.classList.toggle('is-tall', r.height > r.width); grid.classList.toggle('is-wide', r.height <= r.width); }
     };
     fit(); window.addEventListener('resize', fit);
+    // Шрифты приходят после первого замера (font-display: swap) и могут перенести название
+    // в полосе на другую строку — после их загрузки меряем ещё раз.
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(fit);
     grid.addEventListener('mouseover', function (e) {
       var cell = e.target.closest('.cal__cell[data-day]');
       if (!cell) return;
