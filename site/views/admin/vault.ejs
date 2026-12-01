@@ -18,8 +18,9 @@
         </select>
       </div>
       <div class="field"><label for="v-note">Примечание</label><input id="v-note" name="note" maxlength="500" placeholder="кто выдал, срок действия, к чему относится"></div>
-      <div class="field"><label for="v-file">Файл</label><input id="v-file" name="file" type="file" required accept=".pdf,.docx,.xlsx,.pptx,.jpg,.jpeg,.png"></div>
-      <p class="field-hint">PDF, документы Office или изображения до 20 МБ. Тип проверяется по содержимому файла, не по расширению.</p>
+      <div class="field"><label for="v-file">Файл</label><input id="v-file" name="file" type="file" required accept=".pdf,.docx,.xlsx,.pptx,.jpg,.jpeg,.png" data-max-file-mb="<%= uploadLimits['internal-doc'] %>" data-max-mb="<%= uploadLimits.total %>"></div>
+      <p class="field-error" data-size-warning hidden></p>
+      <p class="field-hint">PDF, документы Office или изображения до <%= uploadLimits['internal-doc'] %> МБ. Тип проверяется по содержимому файла, не по расширению.</p>
       <button class="btn btn--primary" type="submit">Сохранить</button>
     </form>
   </div>

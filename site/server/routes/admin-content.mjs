@@ -16,7 +16,7 @@ import { postInBackground, postToMax, maxWhoAmI, maxFindChats, maxEnabled } from
 import { applyStarterDocuments, applyStarterNews, applyStarterPartners, STARTER_DOCUMENTS, STARTER_NEWS, STARTER_PARTNERS } from '../lib/starter-content.mjs';
 import { allPartners } from '../lib/partners.mjs';
 import { DIRECTORY_SEED, applyDirectorySeed } from '../lib/directory-seed.mjs';
-import { storeUpload, deleteUpload, uploadById, sendUpload } from '../lib/uploads.mjs';
+import { storeUpload, deleteUpload, uploadById, sendUpload, UPLOAD_PROFILES } from '../lib/uploads.mjs';
 import {
   DIRECTORIES,
   directoryByKey,
@@ -34,6 +34,7 @@ import {
   NEWS_CATEGORIES,
   siteAsset,
   documentInput,
+  documentCategories,
   galleryInput,
   federationDocuments,
   galleryItems,
@@ -63,9 +64,13 @@ export default function mountAdminContent(app, { db, config, limitWrites }) {
     }
   };
 
-  /** Один файл из multipart-формы + поля. Проверку типа делает слой загрузки. */
+  /**
+   * Один файл из multipart-формы + поля. Проверку типа делает слой загрузки.
+   * Предел приёма — предел ПРОФИЛЯ: раньше разбор обрывал любой файл на 10 МБ, и раздел
+   * «Документы», обещавший 20 МБ, не принимал сканы от 10 до 20 МБ (01.12.2026).
+   */
   async function oneFile(req, { profile, field, required = true }) {
-    const { fields, files } = await parseMultipart(req, { maxFiles: 1 });
+    const { fields, files } = await parseMultipart(req, { maxFiles: 1, maxFileBytes: UPLOAD_PROFILES[profile].maxBytes });
     const file = files.find((f) => f.field === field);
     if (!file) {
       if (required) throw new ValidationError('Файл не выбран.');
@@ -557,9 +562,9 @@ export default function mountAdminContent(app, { db, config, limitWrites }) {
       title: 'Документы и галерея — админка ФТСО',
       heroUploadId: siteAsset(db, 'home-hero'),
       documents: federationDocuments(db),
+      documentCategories: documentCategories(db),
       gallery: galleryItems(db),
       tournaments: db.prepare('SELECT id, name, end_date FROM tournaments ORDER BY end_date DESC, id DESC').all(),
-      uploadMaxMb: config.upload.maxMb,
     });
   });
 
@@ -570,7 +575,7 @@ export default function mountAdminContent(app, { db, config, limitWrites }) {
     guard(async (req, res) => {
       const { fields, upload } = await oneFile(req, { profile: 'documents', field: 'file' });
       try {
-        const data = documentInput(fields);
+        const data = documentInput(fields, db);
         const info = db
           .prepare('INSERT INTO federation_documents (title, category, upload_id) VALUES (?, ?, ?)')
           .run(data.title, data.category, upload.id);
@@ -581,6 +586,32 @@ export default function mountAdminContent(app, { db, config, limitWrites }) {
         throw err;
       }
       flash(req, res, 'ok', 'Документ опубликован.', '/admin/library');
+    }),
+  );
+
+  // ИЗМЕНИТЬ ДОКУМЕНТ (01.12.2026): название, категория и — по желанию — новая редакция
+  // файла. Раньше документ можно было только удалить и загрузить заново.
+  app.post(
+    '/admin/library/documents/:id/update',
+    requireRole(...CONTENT_ROLES),
+    limitWrites,
+    guard(async (req, res) => {
+      const id = intAtLeast(req.params.id, 'id');
+      const row = db.prepare('SELECT id, upload_id FROM federation_documents WHERE id = ?').get(id);
+      if (!row) throw new ValidationError('Документ не найден');
+      const { fields, upload } = await oneFile(req, { profile: 'documents', field: 'file', required: false });
+      try {
+        const data = documentInput(fields, db);
+        db.prepare('UPDATE federation_documents SET title = ?, category = ?, upload_id = ? WHERE id = ?')
+          .run(data.title, data.category, upload ? upload.id : row.upload_id, id);
+        logAction(db, req.session.user.id, 'document.update', id, { ...data, replaced: Boolean(upload) });
+      } catch (err) {
+        if (upload) deleteUpload(db, upload.id, config.upload.dir);
+        throw err;
+      }
+      // Прежняя редакция не нужна никому: на неё больше ничего не ссылается.
+      if (upload) deleteUpload(db, row.upload_id, config.upload.dir);
+      flash(req, res, 'ok', upload ? 'Документ обновлён, файл заменён новой редакцией.' : 'Документ обновлён.', '/admin/library');
     }),
   );
 
@@ -691,9 +722,9 @@ export default function mountAdminContent(app, { db, config, limitWrites }) {
       // Профиль gallery -> только изображения; ресайз и снятие EXIF делает слой.
       // ПАЧКОЙ ДО ДЕСЯТИ (09.09.2026): репортаж с турнира — это десяток кадров, а
       // форма принимала по одному, и на альбом уходило десять кругов. Больше десяти
-      // за раз не берём намеренно: файлы разбираются в память, 10 x 10 МБ — потолок,
-      // на который сервер рассчитан.
-      const { fields, files } = await parseMultipart(req, { maxFiles: 10 });
+      // за раз не берём намеренно: файлы разбираются в память, 10 x 8 МБ (предел
+      // профиля gallery) — потолок, на который сервер рассчитан.
+      const { fields, files } = await parseMultipart(req, { maxFiles: 10, maxFileBytes: UPLOAD_PROFILES.gallery.maxBytes });
       const chosen = files.filter((f) => f.field === 'file');
       if (!chosen.length) throw new ValidationError('Файл не выбран.');
       const data = galleryInput(fields);

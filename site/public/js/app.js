@@ -424,33 +424,49 @@
     });
   });
 
-  // ПАЧКА ФОТО: сервер режет тело запроса на своём пороге, и делает это ДО нашего кода —
-  // пользователь видел бы сырую страницу 413 без объяснений. Считаем сумму заранее.
-  Array.prototype.forEach.call(document.querySelectorAll('input[type="file"][data-max-mb]'), function (input) {
-    var limit = Number(input.getAttribute('data-max-mb')) || 0;
-    if (!limit) return;
+  // ПРЕДЕЛЫ ЗАГРУЗКИ. Прокси режет тело запроса на своём пороге ДО нашего кода — пользователь
+  // видел бы сырую страницу 413 без объяснений; поэтому сумму выбранного (data-max-mb) и
+  // каждый файл (data-max-file-mb — предел раздела, 01.12.2026) считаем заранее и не даём
+  // отправить перевес. Сообщение — в [data-size-warning] формы, если он есть, иначе —
+  // штатной подсказкой браузера у самого поля (поле может стоять вне своей формы, form="…").
+  // Отправку в любом случае держит setCustomValidity: поле с ошибкой форма не отправит.
+  Array.prototype.forEach.call(document.querySelectorAll('input[type="file"][data-max-mb], input[type="file"][data-max-file-mb]'), function (input) {
+    var total = Number(input.getAttribute('data-max-mb')) || 0;
+    var perFile = Number(input.getAttribute('data-max-file-mb')) || 0;
+    if (!total && !perFile) return;
     var form = input.form;
     var note = form ? form.querySelector('[data-size-warning]') : null;
-    var tooBig = false;
-    var check = function () {
-      var total = 0;
-      Array.prototype.forEach.call(input.files || [], function (f) { total += f.size; });
-      var mb = total / (1024 * 1024);
-      tooBig = mb > limit;
-      if (!note) return;
-      if (tooBig) {
-        note.textContent = 'Выбрано ' + mb.toFixed(1) + ' МБ, сервер примет до ' + limit + ' МБ. Загрузите частями.';
-        note.hidden = false;
-      } else {
-        note.hidden = true;
-        note.textContent = '';
+    var mbText = function (bytes) { return (bytes / (1024 * 1024)).toFixed(1).replace('.', ','); };
+    var problem = function () {
+      var sum = 0;
+      var files = input.files || [];
+      for (var i = 0; i < files.length; i++) {
+        if (perFile && files[i].size > perFile * 1024 * 1024) {
+          return 'Файл «' + files[i].name + '» — ' + mbText(files[i].size) + ' МБ, а сюда принимается до ' + perFile + ' МБ. Уменьшите размер (например, сканируйте с меньшим разрешением).';
+        }
+        sum += files[i].size;
       }
+      if (total && sum > total * 1024 * 1024) {
+        return 'Выбрано ' + mbText(sum) + ' МБ, сервер примет до ' + total + ' МБ за раз. Загрузите частями.';
+      }
+      return '';
     };
-    input.addEventListener('change', check);
+    var check = function () {
+      var text = problem();
+      input.setCustomValidity(text);
+      if (note) {
+        note.textContent = text;
+        note.hidden = !text;
+      }
+      return text;
+    };
+    var tell = function () {
+      if (note) note.scrollIntoView({ block: 'center' }); else input.reportValidity();
+    };
+    input.addEventListener('change', function () { if (check() && !note) tell(); });
     if (form) {
       form.addEventListener('submit', function (e) {
-        check();
-        if (tooBig) { e.preventDefault(); if (note) note.scrollIntoView({ block: 'center' }); }
+        if (check()) { e.preventDefault(); tell(); }
       });
     }
   });
@@ -475,14 +491,26 @@
     var fit = function () {
       if (window.matchMedia('(max-width: 720px)').matches) { grid.style.removeProperty('--cal-bar-h'); return; }
       grid.style.removeProperty('--cal-bar-h');
+      // Высота — точная, с долями пикселя, и вместе с реальными отступами полосы: offsetHeight
+      // округляет (44,4 → 44), а отступ сверху — .45rem = 7,2px, не 7. Недостача в полпикселя
+      // на дорожку растягивала занятые недели: при шести дорожках клетки расходились на 2,8px
+      // (приёмка, 01.12.2026). Размер берётся из стилей, не из getBoundingClientRect: у полос
+      // анимация появления через transform, она искажала бы замер.
       var h = 0;
-      bars.forEach(function (b) { h = Math.max(h, b.offsetHeight); });
-      if (h) grid.style.setProperty('--cal-bar-h', (h + 7) + 'px'); // 7px — верхний отступ полосы
+      bars.forEach(function (b) {
+        var cs = getComputedStyle(b);
+        var v = parseFloat(cs.height) + parseFloat(cs.marginTop) + parseFloat(cs.marginBottom);
+        if (v > h) h = v; // скрытая полоса даёт NaN — не в счёт
+      });
+      if (h) grid.style.setProperty('--cal-bar-h', Math.ceil(h * 100) / 100 + 'px');
       // Корт — по реальной форме ячейки: выше, чем шире → вертикальный.
       var cell = grid.querySelector('.cal__cell[data-day]');
       if (cell) { var r = cell.getBoundingClientRect(); grid.classList.toggle('is-tall', r.height > r.width); grid.classList.toggle('is-wide', r.height <= r.width); }
     };
     fit(); window.addEventListener('resize', fit);
+    // Шрифты приходят после первого замера (font-display: swap) и могут перенести название
+    // в полосе на другую строку — после их загрузки меряем ещё раз.
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(fit);
     grid.addEventListener('mouseover', function (e) {
       var cell = e.target.closest('.cal__cell[data-day]');
       if (!cell) return;

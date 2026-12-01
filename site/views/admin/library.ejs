@@ -1,18 +1,29 @@
 <%- include('../partials/head') %>
+<% var DOC_ACCEPT = '.pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png,.webp'; %>
 <%- include('../partials/header') %>
 <main id="top" class="admin-shell">
 <div class="container stack">
   <h1>Документы и галерея</h1>
   <%- include('_shell') %>
 
+  <%
+  /* ДОКУМЕНТЫ ФЕДЕРАЦИИ (01.12.2026): категория — из списка, сканы-картинки принимаются,
+     предел файла печатается и проверяется до отправки, у документа есть «Изменить». */
+  %>
   <div class="panel form-panel">
     <h2>Добавить документ</h2>
     <form method="post" action="/admin/library/documents" class="stacked-form" enctype="multipart/form-data">
       <input type="hidden" name="_csrf" value="<%= csrfToken %>">
-      <div class="field"><label for="doc-title">Заголовок</label><input id="doc-title" name="title" maxlength="200" required></div>
-      <div class="field"><label for="doc-cat">Категория</label><input id="doc-cat" name="category" maxlength="80" required placeholder="например: Уставные документы"></div>
-      <div class="field"><label for="doc-file">Файл</label><input id="doc-file" name="file" type="file" required aria-describedby="doc-hint">
-        <p class="field-hint" id="doc-hint">PDF или документ Office. Тип проверяется по содержимому файла.</p>
+      <div class="field"><label for="doc-title">Заголовок</label><input id="doc-title" name="title" maxlength="200" required placeholder="например: Устав Федерации"></div>
+      <div class="field"><label for="doc-cat">Категория</label>
+        <select id="doc-cat" name="category" required aria-describedby="doc-cat-hint">
+          <% documentCategories.forEach(function (c) { %><option value="<%= c %>"><%= c %></option><% }); %>
+        </select>
+        <p class="field-hint" id="doc-cat-hint">«Учредительные документы» (устав, решения о создании, свидетельства) показываются ещё и на странице «О Федерации».</p>
+      </div>
+      <div class="field"><label for="doc-file">Файл</label><input id="doc-file" name="file" type="file" required aria-describedby="doc-hint" accept="<%= DOC_ACCEPT %>" data-max-file-mb="<%= uploadLimits.documents %>" data-max-mb="<%= uploadLimits.total %>">
+        <p class="field-error" data-size-warning hidden></p>
+        <p class="field-hint" id="doc-hint">PDF, документ Office (Word, Excel) или скан картинкой (JPG, PNG), до <%= uploadLimits.documents %> МБ. Скан из нескольких страниц лучше загружать одним PDF. Тип проверяется по содержимому файла; у картинки удаляются служебные данные снимка.</p>
       </div>
       <button class="btn btn--primary" type="submit">Опубликовать</button>
     </form>
@@ -25,11 +36,28 @@
       <% documents.forEach(function (d) { %>
         <li>
           <code><%= d.category %></code> — <a href="/files/<%= d.upload_id %>"><%= d.title %></a>
-          <span class="muted">(<%= Math.max(1, Math.round(d.size_bytes / 1024)) %> КБ)</span>
+          <span class="muted">(<%= d.original_name %>, <%= Math.max(1, Math.round(d.size_bytes / 1024)) %> КБ)</span>
           <form method="post" action="/admin/library/documents/<%= d.id %>/delete" class="inline-form">
             <input type="hidden" name="_csrf" value="<%= csrfToken %>">
-            <button class="btn btn--danger btn--small" type="submit">Удалить</button>
+            <button class="btn btn--danger btn--small" type="submit" data-confirm="Удалить документ «<%= d.title %>»?">Удалить</button>
           </form>
+          <details class="doc-edit">
+            <summary>Изменить</summary>
+            <form method="post" action="/admin/library/documents/<%= d.id %>/update" class="stacked-form" enctype="multipart/form-data">
+              <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+              <div class="field"><label for="de-title-<%= d.id %>">Заголовок</label><input id="de-title-<%= d.id %>" name="title" maxlength="200" required value="<%= d.title %>"></div>
+              <div class="field"><label for="de-cat-<%= d.id %>">Категория</label>
+                <select id="de-cat-<%= d.id %>" name="category" required>
+                  <% documentCategories.forEach(function (c) { %><option value="<%= c %>"<%= c === d.category ? ' selected' : '' %>><%= c %></option><% }); %>
+                </select>
+              </div>
+              <div class="field"><label for="de-file-<%= d.id %>">Новая редакция файла</label><input id="de-file-<%= d.id %>" name="file" type="file" aria-describedby="de-hint-<%= d.id %>" accept="<%= DOC_ACCEPT %>" data-max-file-mb="<%= uploadLimits.documents %>" data-max-mb="<%= uploadLimits.total %>">
+                <p class="field-error" data-size-warning hidden></p>
+                <p class="field-hint" id="de-hint-<%= d.id %>">Необязательно. Выберите файл — он заменит прежний, ссылка на документ останется та же. Не выбрали — меняются только заголовок и категория.</p>
+              </div>
+              <button class="btn btn--primary btn--small" type="submit">Сохранить</button>
+            </form>
+          </details>
         </li>
       <% }); %>
     </ul>
@@ -48,11 +76,11 @@
           <% tournaments.forEach(function (t) { %><option value="<%= t.id %>"><%= t.name %><%= t.end_date ? " (" + t.end_date + ")" : "" %></option><% }); %>
         </select>
       </div>
-      <div class="field"><label for="g-file">Изображение</label><input id="g-file" name="file" type="file" multiple required aria-describedby="g-hint" accept="image/*" data-max-mb="<%= uploadMaxMb %>">
+      <div class="field"><label for="g-file">Изображение</label><input id="g-file" name="file" type="file" multiple required aria-describedby="g-hint" accept="image/*" data-max-file-mb="<%= uploadLimits.gallery %>" data-max-mb="<%= uploadLimits.total %>">
         <p class="field-error" data-size-warning hidden></p>
         <p class="field-hint" id="g-hint">
           Можно выбрать сразу несколько кадров — до десяти за раз, они добавятся одной пачкой
-          (суммарно до <%= uploadMaxMb %> МБ: столько пропускает сервер).
+          (каждый кадр до <%= uploadLimits.gallery %> МБ, суммарно до <%= uploadLimits.total %> МБ: столько пропускает сервер).
           Только репортажная съёмка соревнований: общий план, ход игры, награждение — по
           подп. 2 п. 1 ст. 152.1 ГК РФ согласие изображённых не требуется. Снимок, где
           конкретный человек — основной объект (портрет крупным планом), требует его согласия:
@@ -79,7 +107,7 @@
     <% if (heroUploadId) { %><p><img src="/site/hero?v=<%= heroUploadId %>" alt="" width="240" class="hero-preview"></p><% } %>
     <form method="post" action="/admin/library/hero" class="inline-form" enctype="multipart/form-data">
       <input type="hidden" name="_csrf" value="<%= csrfToken %>">
-      <div class="field"><label for="hero-file">Файл</label><input id="hero-file" type="file" name="file" accept="image/*" required></div>
+      <div class="field"><label for="hero-file">Файл</label><input id="hero-file" type="file" name="file" accept="image/*" required data-max-file-mb="<%= uploadLimits.gallery %>" data-max-mb="<%= uploadLimits.total %>"></div>
       <button class="btn btn--primary btn--small" type="submit"><%= heroUploadId ? 'Заменить' : 'Загрузить' %></button>
     </form>
     <% if (heroUploadId) { %>

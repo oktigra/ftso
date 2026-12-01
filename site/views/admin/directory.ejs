@@ -86,7 +86,7 @@
               <% if (spec.photo) { %>
                 <td class="dir-photo">
                   <% if (row.photo_upload_id) { %><img src="<%= spec.path %>/<%= row.id %>/photo" alt="" width="56" height="56"><% } %>
-                  <input form="photo-<%= spec.key %>-<%= row.id %>" type="file" name="photo" accept="image/*" aria-label="Файл фото">
+                  <input form="photo-<%= spec.key %>-<%= row.id %>" type="file" name="photo" accept="image/*" aria-label="Файл фото" data-max-file-mb="<%= uploadLimits.gallery %>" data-max-mb="<%= uploadLimits.total %>">
                   <button class="btn btn--secondary btn--small" type="submit" form="photo-<%= spec.key %>-<%= row.id %>">Загрузить</button>
                   <% if (row.photo_upload_id) { %><button class="btn btn--danger btn--small" type="submit" form="photo-del-<%= spec.key %>-<%= row.id %>" data-confirm="Снять фото?">Снять</button><% } %>
                 </td>

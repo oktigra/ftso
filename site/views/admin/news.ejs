@@ -72,8 +72,8 @@
         <div class="news-extras">
           <form method="post" action="/admin/news/<%= n.id %>/cover" class="inline-form" enctype="multipart/form-data">
             <input type="hidden" name="_csrf" value="<%= csrfToken %>">
-            <div class="field"><label for="cover-<%= n.id %>">Обложка<%= n.cover_upload_id ? ' (есть)' : '' %></label>
-              <input id="cover-<%= n.id %>" type="file" name="cover" accept="image/*"></div>
+            <div class="field"><label for="cover-<%= n.id %>">Обложка<%= n.cover_upload_id ? ' (есть)' : '' %>, до <%= uploadLimits.gallery %> МБ</label>
+              <input id="cover-<%= n.id %>" type="file" name="cover" accept="image/*" data-max-file-mb="<%= uploadLimits.gallery %>" data-max-mb="<%= uploadLimits.total %>"></div>
             <button class="btn btn--secondary btn--small" type="submit">Загрузить обложку</button>
           </form>
           <% if (n.cover_upload_id) { %>
@@ -84,7 +84,7 @@
           <% } %>
           <form method="post" action="/admin/news/<%= n.id %>/attachments" class="inline-form" enctype="multipart/form-data">
             <input type="hidden" name="_csrf" value="<%= csrfToken %>">
-            <div class="field"><label for="af-<%= n.id %>">Файл (документ или изображение)</label><input id="af-<%= n.id %>" type="file" name="file"></div>
+            <div class="field"><label for="af-<%= n.id %>">Файл (документ или изображение, до <%= uploadLimits['tournament-doc'] %> МБ)</label><input id="af-<%= n.id %>" type="file" name="file" data-max-file-mb="<%= uploadLimits['tournament-doc'] %>" data-max-mb="<%= uploadLimits.total %>"></div>
             <div class="field"><label for="aft-<%= n.id %>">Название</label><input id="aft-<%= n.id %>" name="title" maxlength="160" placeholder="как показать"></div>
             <button class="btn btn--secondary btn--small" type="submit">Прикрепить файл</button>
           </form>

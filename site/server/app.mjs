@@ -42,6 +42,7 @@ import mountAuth from './routes/auth.mjs';
 import mountAdmin from './routes/admin.mjs';
 import mountAdminContent from './routes/admin-content.mjs';
 import { linkify } from './lib/linkify.mjs';
+import { UPLOAD_PROFILES, uploadLimitMb } from './lib/uploads.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -93,6 +94,11 @@ export function devNoticeOn(db, config) {
 }
 
 export function createApp(config) {
+  // { documents: 20, gallery: 8, …, total: потолок прокси } в МБ — см. res.locals.uploadLimits.
+  const UPLOAD_LIMITS_MB = Object.freeze({
+    ...Object.fromEntries(Object.keys(UPLOAD_PROFILES).map((p) => [p, uploadLimitMb(p, config.upload.maxMb)])),
+    total: config.upload.maxMb,
+  });
   const db = getDb();
   const app = express();
 
@@ -218,6 +224,9 @@ export function createApp(config) {
     res.locals.user = null;
     res.locals.sections = [];
     res.locals.csrfToken = '';
+    // Пределы загрузки для форм: на один файл (по профилю, не больше прокси) и на весь
+    // запрос (прокси). Формы печатают их, а браузер не даёт отправить перевес.
+    res.locals.uploadLimits = UPLOAD_LIMITS_MB;
     // Состояние рубильника — в шаблоны: от него зависит текст баннера.
     res.locals.intakeEnabled = config.intakeEnabled;
     res.locals.cabinetSignedIn = false; // сессии здесь ещё нет — выставляется ниже, после session()
