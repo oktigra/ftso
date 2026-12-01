@@ -33,6 +33,23 @@ export function normalizeName(name) {
 }
 
 /**
+ * НЕПОЛНАЯ ЗАПИСЬ ТОГО ЖЕ ФИО (01.12.2026). Карточки из протоколов заводятся так, как
+ * человек записан в протоколе: одной фамилией («Петрова») или с инициалами
+ * («Петрова А.С.» -> «петрова а с»). Такая запись — начало полного ФИО: первая
+ * часть совпадает целиком, следующие — целиком или первой буквой (инициал), частей
+ * не больше, чем в полном. Одинаковые записи сюда не относятся — это полное совпадение.
+ */
+export function isShortenedName(short, full) {
+  const s = normalizeName(short).split(' ').filter(Boolean);
+  const f = normalizeName(full).split(' ').filter(Boolean);
+  if (!s.length || s.length > f.length || s[0] !== f[0]) return false;
+  const rest = s.slice(1);
+  const fits = rest.every((p, i) => p === f[i + 1] || (p.length === 1 && f[i + 1].startsWith(p)));
+  const shorter = s.length < f.length || rest.some((p, i) => p !== f[i + 1]);
+  return fits && shorter;
+}
+
+/**
  * ВОЗМОЖНЫЕ СОВПАДЕНИЯ, а не автослияние: одинаковое ФИО — это подсказка
  * модератору, а не факт. Полных тёзок в областном теннисе достаточно, и
  * склеивать двух людей в одного нельзя — это исказит рейтинг обоим.
@@ -40,21 +57,37 @@ export function normalizeName(name) {
  * С 05.09.2026 (решение владельца): тёзка с ДРУГОЙ датой рождения — не
  * совпадение, подсказка не показывается. Совпадением остаётся тёзка с той
  * же датой либо без даты у одной из сторон.
+ *
+ * Три вида совпадения, по убыванию уверенности:
+ *   exact   — ФИО целиком;
+ *   (stem)  — фамилия + имя (19.09.2026: «коротков олег» без отчества не находил
+ *             «Коротков Олег Александрович» и заводился новой карточкой);
+ *   partial — в карточке НЕПОЛНОЕ ФИО: одна фамилия или фамилия с инициалами
+ *             (01.12.2026: заявка с полным ФИО не видела карточку игрока
+ *             с одной фамилией из протокола, и привязать заявку было не к чему).
+ *             Фамилия одна на многих, поэтому здесь проверяется ещё и пол: при
+ *             известном поле с обеих сторон он должен совпасть.
  */
-export function findNameMatches(db, fullName, birthDate = null) {
+export function findNameMatches(db, fullName, birthDate = null, { sex = null } = {}) {
   const target = normalizeName(fullName);
   if (!target) return [];
-  // Двойник — и полное совпадение, и совпадение «фамилия + имя» (19.09.2026: «коротков олег»
-  // без отчества не находил «Коротков Олег Александрович» и заводился новой карточкой).
   const stem = (n) => n.split(' ').slice(0, 2).join(' ');
   const targetStem = stem(target);
+  const rank = (p) => (p.exact ? 0 : p.partial ? 2 : 1);
   return db
     .prepare('SELECT id, full_name, city, sex, age_group, birth_date FROM players WHERE anonymized_at IS NULL')
     .all()
-    .map((p) => ({ ...p, exact: normalizeName(p.full_name) === target }))
-    .filter((p) => p.exact || (targetStem.includes(' ') && stem(normalizeName(p.full_name)) === targetStem))
+    .map((p) => {
+      const name = normalizeName(p.full_name);
+      const exact = name === target;
+      const byStem = !exact && targetStem.includes(' ') && stem(name) === targetStem;
+      const partial = !exact && !byStem && isShortenedName(name, target) && (!sex || !p.sex || p.sex === sex);
+      return { ...p, exact, partial, matched: exact || byStem || partial };
+    })
+    .filter((p) => p.matched)
     .filter((p) => !birthDate || !p.birth_date || p.birth_date === birthDate)
-    .sort((a, b) => Number(b.exact) - Number(a.exact) || a.id - b.id);
+    .map(({ matched, ...p }) => p)
+    .sort((a, b) => rank(a) - rank(b) || a.id - b.id);
 }
 
 /**
@@ -242,6 +275,8 @@ export function approveRegistration(db, registrationId, { playerId = null, userI
     if (reg.status !== 'pending') throw new Error('Заявка уже рассмотрена');
 
     let id = playerId;
+    // Неполное ФИО карточки, которое дописала заявка (для журнала и сообщения).
+    let nameBefore = null;
     // «Новым игроком» при живом двойнике (ФИО + дата) заводить нельзя — только привязка.
     if (id === null) {
       const twin = findNameMatches(db, reg.full_name, reg.birth_date).find((p) => p.exact && p.birth_date && p.birth_date === reg.birth_date);
@@ -253,15 +288,26 @@ export function approveRegistration(db, registrationId, { playerId = null, userI
           .prepare('INSERT INTO players (full_name, city, sex, age_group, birth_date) VALUES (?, ?, ?, ?, ?)')
           .run(reg.full_name, reg.city, reg.sex, reg.age_group, reg.birth_date).lastInsertRowid,
       );
-    } else if (!db.prepare('SELECT 1 FROM players WHERE id = ?').get(id)) {
-      throw new Error('Игрок для привязки не найден');
     } else {
+      const card = db.prepare('SELECT id, full_name, anonymized_at FROM players WHERE id = ?').get(id);
+      if (!card) throw new Error('Игрок для привязки не найден');
+      // Обезличенная карточка — это удалённый по ст. 21 человек: привязать к ней
+      // новую заявку значит вернуть его данные в оборот задним числом.
+      if (card.anonymized_at) throw new Error(`Карточка #${id} обезличена — привязать к ней заявку нельзя`);
       // ПРИВЯЗКА К СУЩЕСТВУЮЩЕМУ. Дату рождения переносим ЯВНО и только в
       // пустое поле: без переноса фоновая проверка совершеннолетия молча
       // пропустит игрока (ей не по чему считать возраст), а затирать уже
       // выверенную секретарём дату данными из формы нельзя.
       db.prepare('UPDATE players SET birth_date = COALESCE(birth_date, ?) WHERE id = ?')
         .run(reg.birth_date, id);
+      // ФИО — по тому же правилу «дописать, но не затереть» (01.12.2026): карточка из
+      // протокола («Петрова», «Петрова А.С.») получает полное ФИО из заявки, только
+      // если её запись — начало этого ФИО. Другое имя в карточке не трогается: его
+      // выверял секретарь, и решать, чьё вернее, должен он, а не форма.
+      if (isShortenedName(card.full_name, reg.full_name)) {
+        nameBefore = card.full_name;
+        db.prepare('UPDATE players SET full_name = ? WHERE id = ?').run(reg.full_name, id);
+      }
     }
 
     // Доливка player_id к согласиям, данным в момент подачи. Единственная
@@ -297,6 +343,7 @@ export function approveRegistration(db, registrationId, { playerId = null, userI
       registration: byId(db, registrationId),
       playerId: id,
       created: playerId === null,
+      nameBefore,
       guardian,
       guardianCreated,
     };

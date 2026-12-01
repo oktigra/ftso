@@ -6,6 +6,10 @@
   <h1>Заявки на регистрацию</h1>
   <%- include('_shell') %>
 
+  <datalist id="reg-players-list">
+    <% players.forEach(function (p) { %><option value="<%= p.full_name %> (<%= p.city %>)"></option><% }); %>
+  </datalist>
+
   <div class="panel">
     <h2>На рассмотрении (<%= pending.length %>)</h2>
     <% if (!pending.length) { %>
@@ -58,12 +62,16 @@
                 <% r.matches.forEach(function (m) { %>
                   <li>
                     #<%= m.id %> — <%= m.full_name %>, <%= m.city %>,
-                    <%= sexRu[m.sex] || m.sex %><%= m.age_group ? ', ' + m.age_group : '' %><%= m.exact ? '' : ' — совпали фамилия и имя' %>
+                    <%= sexRu[m.sex] || m.sex %><%= m.age_group ? ', ' + m.age_group : '' %><%= m.exact ? '' : m.partial ? ' — в карточке неполное ФИО (как в протоколе), совпала фамилия' : ' — совпали фамилия и имя' %>
+                    · <a href="/player/<%= m.id %>" target="_blank" rel="noopener">турниры и результаты</a>
                   </li>
                 <% }); %>
               </ul>
               <p class="muted">
                 Это тот же человек — привяжите к существующему. Однофамилец — заводите нового.
+                <% if (r.matches.some(function (m) { return m.partial; })) { %>
+                  При привязке к карточке с неполным ФИО оно дополнится из заявки.
+                <% } %>
               </p>
             </div>
           <% } %>
@@ -79,6 +87,16 @@
                     <option value="<%= m.id %>">привязать к #<%= m.id %> <%= m.full_name %></option>
                   <% }); %>
                 </select>
+              </div>
+              <%
+              /* ПРИВЯЗКА К ЛЮБОМУ ИГРОКУ (01.12.2026): подсказка совпадений находит не всё —
+                 карточку могли завести с опечаткой или иначе. Поле с поиском по всей базе;
+                 заполнено — заявка привязывается к этому игроку. */
+              %>
+              <div class="field field--wide">
+                <label for="link-any-<%= r.id %>">или привязать к другому игроку</label>
+                <input id="link-any-<%= r.id %>" name="link_player" list="reg-players-list" autocomplete="off" maxlength="140"
+                       placeholder="#12 или начните вводить фамилию">
               </div>
               <button class="btn btn--primary btn--small" type="submit">Одобрить</button>
             </form>
