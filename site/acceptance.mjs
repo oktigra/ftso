@@ -7321,51 +7321,82 @@ try {
   // потолка, на телефоне число в клетке и список дня под сеткой. Замер, не память.
   const { moscowToday } = await import('./server/lib/content.mjs');
   const today = moscowToday();
-  const iso = (off) => { const d = new Date(today + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + off); return d.toISOString().slice(0, 10); };
   const gm = today.slice(0, 7);
   const mk = (name, from, to, cat, deadline) => db.prepare('INSERT INTO tournaments (name, start_date, end_date, category, city, is_published, entry_deadline) VALUES (?, ?, ?, ?, ?, 1, ?)').run(name, from, to, cat, 'Смоленск', deadline || null).lastInsertRowid;
-  // Неделя вокруг сегодня: недельный (идёт), завершённый, короткий через сегодня (идёт), два впереди с приёмом заявок — на одном дне.
-  // «Недельный» — 8 дней, не 7: семидневный с четверга ложится ровно Пн–Вс, стык недель
-  // исчезает и проверка стыка краснела по четвергам (01.10.2026). Восемь дней режутся границей всегда.
-  const ids = [mk('Дорожка недельный турнир', iso(-4), iso(3), 'A'), mk('Дорожка завершённый', iso(-3), iso(-2), 'B'), mk('Дорожка идёт через сегодня', iso(-1), iso(0), 'C'), mk('Дорожка впереди пары', iso(2), iso(3), 'B', iso(2)), mk('Дорожка впереди детский', iso(2), iso(2), 'A', iso(2))];
+  // ДАТЫ — ОТ СЕТКИ МЕСЯЦА, А НЕ ГОЛЫЕ СМЕЩЕНИЯ ОТ СЕГОДНЯ (01.12.2026). Сетка — полные недели
+  // Пн–Вс вокруг месяца; турнир «сегодня −3…−2» в первые дни месяца падал за её начало (1 декабря
+  // сетка начинается 30 ноября), а «сегодня +2…+3» в последние — за конец, и проверка краснела
+  // по датам, а не по коду. Теперь каждый турнир ставится внутрь видимой сетки; только если
+  // сегодня — её самый первый (Пн, 1-е число) или самый последний (Вс, последнее число) день,
+  // прошедший или будущий турнир физически не попадает в одну сетку с сегодняшним днём — тогда
+  // он проверяется на соседнем месяце, куда он и попадает.
+  const dayMs = 86400000;
+  const isoOf = (t) => new Date(t).toISOString().slice(0, 10);
+  const plus = (d, n) => isoOf(Date.parse(d + 'T12:00:00Z') + n * dayMs);
+  const diff = (a, b) => Math.round((Date.parse(a + 'T12:00:00Z') - Date.parse(b + 'T12:00:00Z')) / dayMs);
+  const [gy, gmo] = gm.split('-').map(Number);
+  const first = new Date(Date.UTC(gy, gmo - 1, 1, 12)); const last = new Date(Date.UTC(gy, gmo, 0, 12));
+  const G0 = isoOf(first.getTime() - ((first.getUTCDay() + 6) % 7) * dayMs);
+  const G1 = isoOf(last.getTime() + ((7 - last.getUTCDay()) % 7) * dayMs);
+  const P = diff(today, G0); const F = diff(G1, today); // видимых дней до и после сегодня
+  const monthOf = (d) => (d < G0 ? isoOf(Date.UTC(gy, gmo - 2, 15)).slice(0, 7) : d > G1 ? isoOf(Date.UTC(gy, gmo, 15)).slice(0, 7) : gm);
+  // Недельный: 8 дней через сегодня (восемь дней всегда режутся границей недели), внутри сетки.
+  const wFrom = P >= 4 && F >= 3 ? plus(today, -4) : F < 3 ? plus(G1, -7) : G0;
+  const wTo = plus(wFrom, 7);
+  // Завершённый: позавчера (с днём раньше, если виден); при одном видимом дне до сегодня — вчера.
+  const doneTo = plus(today, P === 1 ? -1 : -2); const doneFrom = P >= 3 ? plus(today, -3) : doneTo;
+  const ahead = F >= 2 ? plus(today, 2) : plus(today, 1);
+  const aheadTo = diff(G1, ahead) >= 1 || F === 0 ? plus(ahead, 1) : ahead;
+  const T = {
+    weekly: { name: 'Дорожка недельный турнир', from: wFrom, to: wTo, cat: 'A' },
+    done: { name: 'Дорожка завершённый', from: doneFrom, to: doneTo, cat: 'B' },
+    live: { name: 'Дорожка идёт сегодня', from: today, to: today, cat: 'C' },
+    pair: { name: 'Дорожка впереди пары', from: ahead, to: aheadTo, cat: 'B', deadline: ahead },
+    kids: { name: 'Дорожка впереди детский', from: ahead, to: ahead, cat: 'A', deadline: ahead },
+  };
+  const ids = Object.fromEntries(Object.entries(T).map(([k, t]) => [k, mk(t.name, t.from, t.to, t.cat, t.deadline)]));
+  assert(wFrom <= today && today <= wTo && wFrom >= G0 && wTo <= G1, `недельный вне сетки: ${wFrom}–${wTo}, сетка ${G0}–${G1}`);
   // Отбираем ТОЛЬКО свои полосы: в базе приёмки бывают чужие турниры того же месяца.
   const mine = (sel) => `${sel}[title^="Дорожка"]`;
+  const clean = (pg) => pg.evaluate(() => { document.querySelector('[data-cookie-bar]')?.remove(); document.querySelector('.dev-notice')?.remove(); });
+  const barsOf = (pg) => pg.evaluate((m) => [...document.querySelectorAll(m)].map((b) => { const cs = getComputedStyle(b); return { title: b.title, lane: cs.gridRowStart, span: Number(cs.gridColumnEnd) - Number(cs.gridColumnStart), live: b.classList.contains('is-live'), done: b.classList.contains('is-done'), reg: b.classList.contains('is-reg'), overflow: b.scrollHeight > b.clientHeight + 1, inline: !!b.getAttribute('style') }; }), mine('.cal__bar'));
   const desk = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   await desk.goto(`${inst.base}/tournaments?view=grid&gm=${gm}`, { waitUntil: 'networkidle' });
-  await desk.evaluate(() => { document.querySelector('[data-cookie-bar]')?.remove(); document.querySelector('.dev-notice')?.remove(); });
-  const d = await desk.evaluate(({ today, mine }) => {
-    const bars = [...document.querySelectorAll(mine)];
-    const byName = (re) => bars.filter((b) => re.test(b.title));
-    const lane = (b) => getComputedStyle(b).gridRowStart;
+  await clean(desk);
+  const bars = await barsOf(desk);
+  // Турнир, не попавший в сетку сегодняшнего месяца (только в крайние дни, см. выше), — с соседнего.
+  for (const t of Object.values(T)) {
+    if (monthOf(t.from) === gm || monthOf(t.to) === gm) continue;
+    const side = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    await side.goto(`${inst.base}/tournaments?view=grid&gm=${monthOf(t.from)}`, { waitUntil: 'networkidle' });
+    bars.push(...(await barsOf(side)).filter((b) => b.title.startsWith(t.name)));
+    await side.close();
+  }
+  const by = (re) => bars.filter((b) => re.test(b.title));
+  const d = await desk.evaluate(({ today }) => {
     const cell = document.querySelector(`.cal__cell[data-day="${today}"]`);
     return {
-      bars: bars.length,
-      // Недельный турнир может резаться границей недели: хотя бы один его кусок — полоса на 3+ дня.
-      weeklyOnePiece: byName(/недельный/).some((b) => Number(getComputedStyle(b).gridColumnEnd) - Number(getComputedStyle(b).gridColumnStart) >= 3),
-      lanesDiffer: new Set(byName(/недельный|завершённый|идёт через/).map(lane)).size >= 2,
-      live: byName(/недельный|идёт через/).every((b) => b.classList.contains('is-live')), notLive: byName(/завершённый|впереди/).every((b) => !b.classList.contains('is-live')),
-      done: byName(/завершённый/).every((b) => b.classList.contains('is-done')), reg: byName(/впереди/).every((b) => b.classList.contains('is-reg')),
-      sameDayTwoLanes: new Set(byName(/впереди/).map(lane)).size === 2,
       court: !!cell?.querySelector('.cal__court') && getComputedStyle(cell.querySelector('.cal__court')).zIndex === '0', todayMarked: cell?.classList.contains('is-today'),
-      count: cell?.querySelector('.cal__count')?.textContent, overflow: bars.filter((b) => b.scrollHeight > b.clientHeight + 1).length,
+      count: cell?.querySelector('.cal__count')?.textContent,
       legend: document.querySelectorAll('.cal__legend li').length, sideways: document.documentElement.scrollWidth > innerWidth,
-      inlineStyle: bars.filter((b) => b.getAttribute('style')).length,
     };
-  }, { today, mine: mine('.cal__bar') });
-  assert(d.bars >= 5, `полос своих турниров: ${d.bars}`);
-  assert(d.weeklyOnePiece, 'недельный турнир должен быть одной полосой через несколько дней');
-  assert(d.lanesDiffer, 'пересекающиеся турниры должны лечь на разные дорожки');
-  assert(d.sameDayTwoLanes, 'два турнира в один день — две дорожки');
-  assert(d.live && d.notLive, '«идёт» считается по датам: дышат ровно те, что покрывают сегодня');
-  assert(d.done && d.reg, 'завершённый серый, приём заявок отмечен');
+  }, { today });
+  // Все пять своих турниров — полосами (сетка сегодняшнего месяца, крайние дни — соседняя).
+  for (const t of Object.values(T)) assert(bars.some((b) => b.title.startsWith(t.name)), `нет полосы «${t.name}» (${t.from}–${t.to}; сетка ${G0}–${G1})`);
+  // Недельный турнир режется границей недели: хотя бы один его кусок — полоса на 3+ дня.
+  assert(by(/недельный/).some((b) => b.span >= 3), 'недельный турнир должен быть одной полосой через несколько дней');
+  assert(new Set(by(/недельный|идёт сегодня/).map((b) => b.lane)).size >= 2, 'пересекающиеся турниры должны лечь на разные дорожки');
+  assert(new Set(by(/впереди/).map((b) => b.lane)).size === 2, 'два турнира в один день — две дорожки');
+  assert(by(/недельный|идёт сегодня/).every((b) => b.live) && by(/завершённый|впереди/).every((b) => !b.live), '«идёт» считается по датам: дышат ровно те, что покрывают сегодня');
+  assert(by(/завершённый/).every((b) => b.done) && by(/впереди/).every((b) => b.reg), 'завершённый серый, приём заявок отмечен');
   assert(d.court && d.todayMarked, 'под сегодняшним днём нужна разметка корта на заднем плане');
   eq(d.count, '2', 'счётчик сегодняшнего дня считается из тех же данных, что и полосы');
-  eq(d.overflow, 0, 'названия не должны вылезать из полос'); eq(d.legend, 7, 'легенда (кат. A–D + завершён, идёт, приём)'); assert(!d.sideways, 'десктоп не уезжает вбок');
+  eq(bars.filter((b) => b.overflow).length, 0, 'названия не должны вылезать из полос'); eq(d.legend, 7, 'легенда (кат. A–D + завершён, идёт, приём)'); assert(!d.sideways, 'десктоп не уезжает вбок');
   // Стык недель (скрин владельца 18.09): у куска, продолжающегося на соседней неделе, остаются отступ и
   // скругление, продолжение показано стрелкой; в названии нет автопереносов по слогам.
   const edge = await desk.evaluate((m) => [...document.querySelectorAll(m)].filter((x) => /is-cont/.test(x.className)).map((x) => { const cs = getComputedStyle(x); return { m: cs.marginLeft === cs.marginRight && parseFloat(cs.marginLeft) > 0, r: parseFloat(cs.borderTopLeftRadius) > 0 && parseFloat(cs.borderTopRightRadius) > 0, arrow: /[‹›]/.test(getComputedStyle(x, x.className.includes('cont-r') ? '::after' : '::before').content), hyphen: /\S-\n|\u00AD/.test(x.innerText) }; }), mine('.cal__bar'));
   assert(edge.length >= 1 && edge.every((e) => e.m && e.r && e.arrow && !e.hyphen), `стык недель: отступ, скругление и стрелка у продолжения, без дефисов: ${JSON.stringify(edge)}`);
-  eq(d.inlineStyle, 0, 'позиции — классами: style="" режется CSP');
+  eq(bars.filter((b) => b.inline).length, 0, 'позиции — классами: style="" режется CSP');
   // Второй круг (замечания владельца 18.09): полные недели, одинаковые клетки, корт по форме ячейки.
   const shape = await desk.evaluate(() => { const g = document.querySelector('.cal__grid'); const cells = [...g.querySelectorAll('.cal__cell')]; const first = cells[0]; const c = g.querySelector('.cal__cell.is-today'); const r = c.getBoundingClientRect();
     const hs = cells.map((x) => x.getBoundingClientRect().height);
@@ -7387,14 +7418,19 @@ try {
   }
   // Наведение меняет только transform: соседи не двигаются.
   const before = await desk.evaluate(() => [...document.querySelectorAll('.cal__cell[data-day]')].map((c) => Math.round(c.getBoundingClientRect().height)).join(','));
-  await desk.locator(mine('.cal__bar'), { hasText: 'детский' }).hover(); await desk.waitForTimeout(350);
+  // «Идёт сегодня» — всегда в сетке сегодняшнего месяца (детский в крайний день бывает на соседней).
+  await desk.locator(mine('.cal__bar'), { hasText: 'идёт сегодня' }).hover(); await desk.waitForTimeout(350);
   const after = await desk.evaluate(() => [...document.querySelectorAll('.cal__cell[data-day]')].map((c) => Math.round(c.getBoundingClientRect().height)).join(','));
   eq(after, before, 'наведение на полосу не должно менять высоту соседних ячеек');
   // Наводим на число дня, а не в центр: центр занят полосами, они поверх ячейки по замыслу.
   await desk.waitForTimeout(800); // полосы дорисовались (анимация появления 0,55 с)
-  await desk.hover(`.cal__cell[data-day="${iso(-2)}"]`, { position: { x: 12, y: 12 } }); await desk.waitForTimeout(100);
-  const dim = await desk.evaluate((m) => [...document.querySelectorAll(m)].map((b) => `${/недельный|завершённый/.test(b.title) ? 'on' : 'off'}:${b.classList.contains('is-dim') ? 'dim' : 'lit'}`).join(','), mine('.cal__bar'));
-  assert(!/on:dim/.test(dim) && !/off:lit/.test(dim), `наведение на день должно гасить чужие полосы: ${dim}`);
+  // День для наведения — в сетке, не сегодня: последний день завершённого, а если он за сеткой —
+  // день недельного без других турниров. Горят ровно те, чьи даты его покрывают.
+  const hoverDay = monthOf(T.done.to) === gm ? T.done.to : [plus(today, 1), plus(today, -1)].find((x) => x >= G0 && x <= G1 && x !== T.pair.from);
+  const covers = Object.values(T).filter((t) => t.from <= hoverDay && hoverDay <= t.to).map((t) => t.name);
+  await desk.hover(`.cal__cell[data-day="${hoverDay}"]`, { position: { x: 12, y: 12 } }); await desk.waitForTimeout(100);
+  const dim = await desk.evaluate(({ m, covers }) => [...document.querySelectorAll(m)].map((b) => `${covers.some((n) => b.title.startsWith(n)) ? 'on' : 'off'}:${b.classList.contains('is-dim') ? 'dim' : 'lit'}`).join(','), { m: mine('.cal__bar'), covers });
+  assert(!/on:dim/.test(dim) && !/off:lit/.test(dim), `наведение на день ${hoverDay} должно гасить чужие полосы: ${dim}`);
   // Над ПУСТЫМ днём гасить нечего — полосы остаются яркими (скрин владельца 18.09: единственный
   // турнир месяца блек от любого движения мыши по сетке).
   // Пустой день берём ИЗ СЕТКИ (клетка без счётчика), а не арифметикой от сегодня: iso(-10) в
@@ -7404,20 +7440,23 @@ try {
   await desk.hover(`.cal__cell[data-day="${emptyDay}"]`, { position: { x: 12, y: 12 } }); await desk.waitForTimeout(100);
   eq(await desk.locator(mine('.cal__bar') + '.is-dim').count(), 0, 'над пустым днём ни одна полоса не гаснет');
   // Клик по полосе — на страницу турнира.
+  if (monthOf(T.kids.from) !== gm) await desk.goto(`${inst.base}/tournaments?view=grid&gm=${monthOf(T.kids.from)}`, { waitUntil: 'networkidle' });
   await desk.locator(mine('.cal__bar'), { hasText: 'детский' }).click(); await desk.waitForLoadState('domcontentloaded');
-  eq(new URL(desk.url()).pathname, `/tournaments/${ids[4]}`, 'полоса ведёт на свой турнир');
+  eq(new URL(desk.url()).pathname, `/tournaments/${ids.kids}`, 'полоса ведёт на свой турнир');
   await desk.close();
   // ТЕЛЕФОН: полосы спрятаны, число в клетке, список дня по нажатию, ссылка ведёт на турнир.
   const mob = await browser.newPage({ viewport: { width: 390, height: 844 } });
   await mob.goto(`${inst.base}/tournaments?view=grid&gm=${gm}`, { waitUntil: 'networkidle' });
-  await mob.evaluate(() => { document.querySelector('[data-cookie-bar]')?.remove(); document.querySelector('.dev-notice')?.remove(); });
+  await clean(mob);
   const m1 = await mob.evaluate(({ today }) => ({ barsVisible: [...document.querySelectorAll('.cal__bar')].filter((b) => b.offsetParent !== null).length, count: document.querySelector(`.cal__cell[data-day="${today}"] .cal__count`)?.textContent, opened: [...document.querySelectorAll('.cal__daylist')].filter((l) => !l.hidden).map((l) => l.getAttribute('data-day')), sideways: document.documentElement.scrollWidth > innerWidth, weekH: Math.min(...[...document.querySelectorAll('.cal__week')].map((w) => w.getBoundingClientRect().height)) }), { today });
   eq(m1.barsVisible, 0, 'на телефоне полос не видно'); eq(m1.count, '2', 'на телефоне в клетке число турниров'); assert(m1.opened.includes(today), 'на телефоне сразу раскрыт сегодняшний день'); assert(!m1.sideways, 'телефон не уезжает вбок'); assert(m1.weekH > 30, 'недели не схлопнулись');
-  await mob.click(`.cal__cell[data-day="${iso(2)}"]`); await mob.waitForTimeout(120);
-  const m2 = await mob.evaluate(({ d }) => ({ opened: [...document.querySelectorAll('.cal__daylist')].filter((l) => !l.hidden).map((l) => l.getAttribute('data-day')), items: document.querySelector(`.cal__daylist[data-day="${d}"]`)?.querySelectorAll('.cal__li').length, selected: document.querySelector('.cal__cell.is-selected')?.getAttribute('data-day') }), { d: iso(2) });
-  eq(m2.opened.join(','), iso(2), 'нажатие открывает ровно один день'); assert(m2.items >= 3, 'в списке дня — все турниры дня'); eq(m2.selected, iso(2), 'нажатая клетка подсвечена');
+  const aheadAll = Object.values(T).filter((t) => t.from <= ahead && ahead <= t.to).length; // два «впереди» и недельный, если дотянулся
+  if (monthOf(ahead) !== gm) { await mob.goto(`${inst.base}/tournaments?view=grid&gm=${monthOf(ahead)}`, { waitUntil: 'networkidle' }); await clean(mob); }
+  await mob.click(`.cal__cell[data-day="${ahead}"]`); await mob.waitForTimeout(120);
+  const m2 = await mob.evaluate(({ d }) => ({ opened: [...document.querySelectorAll('.cal__daylist')].filter((l) => !l.hidden).map((l) => l.getAttribute('data-day')), items: document.querySelector(`.cal__daylist[data-day="${d}"]`)?.querySelectorAll('.cal__li').length, selected: document.querySelector('.cal__cell.is-selected')?.getAttribute('data-day') }), { d: ahead });
+  eq(m2.opened.join(','), ahead, 'нажатие открывает ровно один день'); eq(m2.items, aheadAll, 'в списке дня — все турниры дня'); eq(m2.selected, ahead, 'нажатая клетка подсвечена');
   await mob.locator('.cal__daylist:not([hidden]) .cal__li', { hasText: 'детский' }).click(); await mob.waitForLoadState('domcontentloaded');
-  eq(new URL(mob.url()).pathname, `/tournaments/${ids[4]}`, 'строка списка ведёт на свой турнир');
+  eq(new URL(mob.url()).pathname, `/tournaments/${ids.kids}`, 'строка списка ведёт на свой турнир');
   await mob.close();
   db.prepare("DELETE FROM tournaments WHERE name LIKE 'Дорожка %'").run();
   return 'десктоп: 5 полос, недельный одной полосой, пересечения на разных дорожках, «идёт» по датам, серый завершённый, корт под сегодня, счётчик 2; наведение не двигает соседей, день гасит чужие полосы, клик ведёт на турнир; телефон: полосы скрыты, счётчики, список дня, ссылка на турнир';
