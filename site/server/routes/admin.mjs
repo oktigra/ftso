@@ -268,9 +268,11 @@ export default function mountAdmin(app, { db, config, limitWrites }) {
       // «Коротков Олег Александрович»): совпали фамилия и имя — стоп с подсказкой; тёзку
       // добавляют осознанно, отметкой «это другой человек».
       if (req.body.namesake !== '1') {
-        const alike = findNameMatches(db, data.full_name, data.birth_date);
+        // С 01.12.2026 похожим считается и карточка с одной фамилией (или с инициалами)
+        // того же пола — так заводятся игроки из протоколов.
+        const alike = findNameMatches(db, data.full_name, data.birth_date, { sex: data.sex });
         if (alike.length) {
-          throw new ValidationError(`Похожий игрок уже есть: ${alike.slice(0, 3).map((p) => `#${p.id} ${p.full_name} (${p.city || '—'})`).join(', ')}. Если это тот же человек — не добавляйте, а поправьте его карточку; если другой — поставьте отметку «Это другой человек, тёзка» и добавьте снова.`);
+          throw new ValidationError(`Похожий игрок уже есть: ${alike.slice(0, 3).map((p) => `#${p.id} ${p.full_name} (${p.city || '—'})${p.partial ? ' — в карточке неполное ФИО' : ''}`).join(', ')}. Если это тот же человек — не добавляйте, а поправьте его карточку; если другой — поставьте отметку «Это другой человек, тёзка» и добавьте снова.`);
         }
       }
       if (data.rni && db.prepare('SELECT id FROM players WHERE rni = ?').get(data.rni)) {
@@ -298,8 +300,9 @@ export default function mountAdmin(app, { db, config, limitWrites }) {
       const before = db.prepare('SELECT id, birth_date FROM players WHERE id = ?').get(id);
       if (!before) throw new ValidationError('Игрок не найден');
       // ДУБЛИ при правке: ФИО + дата (с учётом сохраняемой даты) и РНИ — не про себя.
+      // Неполная запись (одна фамилия) двойником не считается: это не те же ФИО.
       const twin = findNameMatches(db, data.full_name, data.birth_date || before.birth_date)
-        .find((p) => p.id !== id && p.birth_date && p.birth_date === (data.birth_date || before.birth_date));
+        .find((p) => p.id !== id && !p.partial && p.birth_date && p.birth_date === (data.birth_date || before.birth_date));
       if (twin) throw new ValidationError(`Игрок с такими ФИО и датой рождения уже есть (#${twin.id})`);
       if (data.rni) {
         const rniOwner = db.prepare('SELECT id FROM players WHERE rni = ? AND id <> ?').get(data.rni, id);
@@ -499,7 +502,7 @@ export default function mountAdmin(app, { db, config, limitWrites }) {
       // ВОЗМОЖНОЕ СОВПАДЕНИЕ, а не автослияние: одинаковое ФИО показывается
       // модератору подсказкой, решение о привязке принимает человек.
       pending: pendingRegistrations(db).map((r) => {
-        const matches = findNameMatches(db, r.full_name, r.birth_date);
+        const matches = findNameMatches(db, r.full_name, r.birth_date, { sex: r.sex });
         const minor = Boolean(r.birth_date) && isMinor(r.birth_date);
         return {
           ...r,
@@ -512,6 +515,9 @@ export default function mountAdmin(app, { db, config, limitWrites }) {
         };
       }),
       decided: decidedRegistrations(db),
+      // Подсказка для поля «привязать к другому игроку»: подсказка совпадений ловит не
+      // всё (карточку могли завести с опечаткой), а решает всё равно человек.
+      players: db.prepare('SELECT id, full_name, city FROM players WHERE anonymized_at IS NULL ORDER BY full_name').all(),
       mail: outboxSummary(db),
       mailLog: recentMail(db, 10),
       sexRu: { M: 'муж.', F: 'жен.' },
@@ -524,10 +530,22 @@ export default function mountAdmin(app, { db, config, limitWrites }) {
     limitWrites,
     guard((req, res) => {
       const id = intAtLeast(req.params.id, 'id');
-      // link_player_id пуст -> заводим нового игрока; заполнен -> привязываем
-      // заявку к существующему (секретарь ввёл человека раньше).
-      const linkTo = String(req.body.link_player_id || '').trim();
-      const playerId = linkTo ? intAtLeast(linkTo, 'Игрок для привязки') : null;
+      // Пусто -> заводим нового игрока; указан игрок -> привязываем заявку к
+      // существующему (секретарь ввёл человека раньше). Игрок приходит из списка
+      // совпадений (link_player_id) или из поля с поиском по всей базе (link_player:
+      // «#12» или «Фамилия Имя Отчество (Город)») — 01.12.2026, когда подсказка не нашла
+      // карточку и привязать заявку было нельзя.
+      const fromList = String(req.body.link_player_id || '').trim();
+      const typed = String(req.body.link_player || '').trim();
+      let playerId = fromList ? intAtLeast(fromList, 'Игрок для привязки') : null;
+      if (typed) {
+        const found = resolvePlayer(db, typed, { ValidationError });
+        if (!found) throw new ValidationError(`Игрок «${typed}» не найден: выберите его из подсказки или введите «#номер».`);
+        if (playerId !== null && playerId !== found) {
+          throw new ValidationError('Указаны два разных игрока для привязки — оставьте одного: в списке или в поле поиска.');
+        }
+        playerId = found;
+      }
       let out;
       try {
         out = approveRegistration(db, id, { playerId, userId: actorId(req) });
@@ -591,6 +609,7 @@ export default function mountAdmin(app, { db, config, limitWrites }) {
       logAction(db, actorId(req), 'registration.approve', id, {
         player_id: out.playerId,
         created_player: out.created,
+        name_completed_from: out.nameBefore,
         minor: Boolean(out.guardian),
         guardian_created: out.guardianCreated,
       });
@@ -600,7 +619,10 @@ export default function mountAdmin(app, { db, config, limitWrites }) {
         'ok',
         out.created
           ? `Заявка одобрена, игрок «${reg.full_name}» заведён.`
-          : `Заявка одобрена и привязана к существующему игроку #${out.playerId}.`,
+          : `Заявка одобрена и привязана к существующему игроку #${out.playerId}.` +
+            (out.nameBefore
+              ? ` ФИО в карточке дополнено: «${out.nameBefore}» → «${reg.full_name}». Пересчитайте рейтинг, чтобы оно обновилось в таблице.`
+              : ''),
         '/admin/registrations',
       );
     }),

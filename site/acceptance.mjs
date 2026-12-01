@@ -1583,6 +1583,111 @@ await check('дубли игроков: занятая почта и ФИО+да
   return `почта ×2 → 400 (заявка и кабинет), ФИО+дата → 400, тёзка с другой датой → 302 и одобрен новым; админка: ФИО+дата стоп, тёзка ок, РНИ дважды стоп (+UNIQUE в СУБД), правка чужим РНИ стоп`;
 });
 
+await check('заявка и карточка из протокола с одной фамилией: подсказка, привязка к любому игроку поиском, ФИО дописывается, но не затирается', async () => {
+  // 01.12.2026: заявка с полным ФИО не видела карточку из протокола, где записана одна
+  // фамилия, — в «Одобрить как» был только «новый игрок», и результаты остались бы
+  // на старой карточке. Здесь тот же сценарий и соседние случаи.
+  db.prepare("DELETE FROM write_attempts").run();
+  const { isShortenedName } = regs;
+  assert(isShortenedName('Сокращёнова', 'Сокращенова Анна Сергеевна'), 'одна фамилия — неполная запись того же ФИО');
+  assert(isShortenedName('Сокращёнова А.С.', 'Сокращёнова Анна Сергеевна'), 'фамилия с инициалами — неполная запись');
+  assert(isShortenedName('Сокращёнова Анна', 'Сокращёнова Анна Сергеевна'), 'фамилия и имя без отчества — неполная запись');
+  assert(!isShortenedName('Сокращёнова Анна Сергеевна', 'Сокращёнова Анна Сергеевна'), 'одинаковые ФИО — полное совпадение, не неполное');
+  assert(!isShortenedName('Сокращёнова М.', 'Сокращёнова Анна Сергеевна'), 'другой инициал — не тот человек');
+  assert(!isShortenedName('Сокращёнов', 'Сокращёнова Анна Сергеевна'), 'другая фамилия (мужская форма) — не совпадение');
+  assert(!isShortenedName('Сокращёнова Анна Сергеевна', 'Сокращёнова'), 'полная карточка не «начало» короткой записи');
+
+  const t = db.prepare('SELECT id FROM tournaments ORDER BY id LIMIT 1').get().id;
+  const card = Number(db.prepare("INSERT INTO players (full_name, city, sex) VALUES ('Сокращёнова', 'Смоленск', 'F')").run().lastInsertRowid);
+  db.prepare("INSERT INTO results (tournament_id, player_id, place, discipline) VALUES (?, ?, 1, 'single')").run(t, card);
+  const he = Number(db.prepare("INSERT INTO players (full_name, city, sex) VALUES ('Сокращёнова', 'Вязьма', 'M')").run().lastInsertRowid);
+  const initials = Number(db.prepare("INSERT INTO players (full_name, city, sex) VALUES ('Неполнов И.', 'Смоленск', 'M')").run().lastInsertRowid);
+
+  // 1) подсказка: карточка с одной фамилией того же пола — совпадение «partial»; другого пола — нет.
+  const m = regs.findNameMatches(db, 'Сокращёнова Анна Сергеевна', '1976-01-01', { sex: 'F' });
+  assert(m.some((x) => x.id === card && x.partial), 'карточка с одной фамилией должна находиться');
+  assert(!m.some((x) => x.id === he), 'карточка другого пола с той же фамилией — не совпадение');
+
+  // 2) ручное добавление в админке: та же фамилия при карточке с одной фамилией — стоп с подсказкой.
+  const { jar } = await login(ADMIN.user, ADMIN.pass);
+  const pc = tokenFrom((await http('/admin/players', { jar })).text);
+  await http('/admin/players', { method: 'POST', jar, form: { _csrf: pc, last_name: 'Сокращёнова', first_name: 'Мария', middle_name: '', city: 'Смоленск', sex: 'F' } });
+  const stopped = await http('/admin/players', { jar });
+  assert(/Похожий игрок уже есть/.test(stopped.text) && /в карточке неполное ФИО/.test(stopped.text), 'ручное добавление должно остановиться на карточке с одной фамилией');
+  eq(db.prepare("SELECT COUNT(*) AS n FROM players WHERE full_name LIKE 'Сокращёнова%'").get().n, 2, 'игрок добавлен мимо проверки');
+
+  // 3) заявка: подсказка с пометкой, ссылка на профиль, поле поиска по всей базе.
+  const sub = await submitRegistration({
+    full_name: 'Сокращёнова Анна Сергеевна', city: 'Смоленск', sex: 'F', birth_date: '1976-01-01',
+    email: 'sokr@example.com', consent_processing: '1',
+  });
+  eq(sub.res.status, 302, 'заявка принята');
+  const reg = db.prepare("SELECT * FROM registrations WHERE email = 'sokr@example.com'").get();
+  const page = await http('/admin/registrations', { jar });
+  const block = page.text.slice(page.text.indexOf('sokr@example.com'), page.text.indexOf('sokr@example.com') + 6000);
+  assert(/Возможное совпадение/.test(block) && /в карточке неполное ФИО/.test(block), 'нет подсказки о карточке с одной фамилией');
+  assert(new RegExp(`<option value="${card}">привязать к #${card} Сокращёнова</option>`).test(block), 'в «Одобрить как» нет карточки с одной фамилией');
+  assert(!new RegExp(`<option value="${he}">`).test(block), 'карточка другого пола не должна предлагаться');
+  assert(new RegExp(`href="/player/${card}"`).test(block), 'нет ссылки на турниры карточки');
+  assert(/name="link_player" list="reg-players-list"/.test(block) && /<datalist id="reg-players-list">/.test(page.text), 'нет поля привязки к другому игроку');
+  const _csrf = tokenFrom(page.text);
+  const approve = (form) => http(`/admin/registrations/${reg.id}/approve`, { method: 'POST', form: { _csrf, ...form }, jar });
+
+  // 4) ошибки поля поиска: неизвестный игрок и два разных игрока — заявка не трогается.
+  await approve({ link_player: 'Нет Такого Игрока' });
+  assert(/Игрок «Нет Такого Игрока» не найден/.test((await http('/admin/registrations', { jar })).text), 'нет сообщения про неизвестного игрока');
+  await approve({ link_player_id: String(card), link_player: `#${initials}` });
+  assert(/Указаны два разных игрока/.test((await http('/admin/registrations', { jar })).text), 'нет сообщения про двух разных игроков');
+  eq(db.prepare('SELECT status FROM registrations WHERE id = ?').get(reg.id).status, 'pending', 'заявка одобрена при ошибке');
+
+  // 5) привязка через поле поиска «Фамилия (Город)»: та же карточка, ФИО и дата дописаны, результаты на месте.
+  eq((await approve({ link_player: 'Сокращёнова (Смоленск)' })).status, 302, 'одобрение с привязкой');
+  const after = db.prepare('SELECT status, player_id FROM registrations WHERE id = ?').get(reg.id);
+  eq(after.status + ' #' + after.player_id, `approved #${card}`, 'заявка привязана не к той карточке');
+  const row = db.prepare('SELECT full_name, birth_date FROM players WHERE id = ?').get(card);
+  eq(row.full_name + ' / ' + row.birth_date, 'Сокращёнова Анна Сергеевна / 1976-01-01', 'ФИО и дата рождения не дописаны в карточку');
+  eq(db.prepare('SELECT COUNT(*) AS n FROM results WHERE player_id = ?').get(card).n, 1, 'результаты карточки должны остаться');
+  eq(db.prepare("SELECT COUNT(*) AS n FROM players WHERE full_name LIKE 'Сокращёнова%' AND sex = 'F'").get().n, 1, 'появилась вторая карточка');
+  assert(/ФИО в карточке дополнено: «Сокращёнова» → «Сокращёнова Анна Сергеевна»/.test((await http('/admin/registrations', { jar })).text), 'нет сообщения о дополненном ФИО');
+  assert(db.prepare("SELECT 1 FROM action_log WHERE action LIKE '%\"name_completed_from\":\"Сокращёнова\"%'").get(), 'дополнение ФИО не записано в журнал');
+  assert(db.prepare('SELECT 1 FROM player_accounts WHERE player_id = ? AND email = ?').get(card, 'sokr@example.com'), 'кабинет не заведён на карточку');
+
+  // 6) другое имя в карточке не затирается: привязка «#id» к карточке с чужими инициалами.
+  const sub2 = await submitRegistration({
+    full_name: 'Неполнов Пётр Ильич', city: 'Смоленск', sex: 'M', birth_date: '1980-02-02',
+    email: 'nepoln@example.com', consent_processing: '1',
+  });
+  eq(sub2.res.status, 302, 'вторая заявка принята');
+  const reg2 = db.prepare("SELECT id FROM registrations WHERE email = 'nepoln@example.com'").get();
+  eq((await http(`/admin/registrations/${reg2.id}/approve`, { method: 'POST', form: { _csrf, link_player: `#${initials}` }, jar })).status, 302, 'привязка по #id');
+  eq(db.prepare('SELECT player_id FROM registrations WHERE id = ?').get(reg2.id).player_id, initials, 'привязка по #id не к той карточке');
+  eq(db.prepare('SELECT full_name FROM players WHERE id = ?').get(initials).full_name, 'Неполнов И.', 'чужие инициалы в карточке затёрты заявкой');
+
+  // 7) обезличенная карточка к привязке закрыта.
+  const gone = Number(db.prepare("INSERT INTO players (full_name, city, sex, anonymized_at) VALUES ('Удалённый Игрок', 'Смоленск', 'M', datetime('now'))").run().lastInsertRowid);
+  const sub3 = await submitRegistration({
+    full_name: 'Привязкин Олег Олегович', city: 'Смоленск', sex: 'M', birth_date: '1981-03-03',
+    email: 'privyaz@example.com', consent_processing: '1',
+  });
+  eq(sub3.res.status, 302, 'третья заявка принята');
+  const reg3 = db.prepare("SELECT id FROM registrations WHERE email = 'privyaz@example.com'").get();
+  await http(`/admin/registrations/${reg3.id}/approve`, { method: 'POST', form: { _csrf, link_player_id: String(gone) }, jar });
+  eq(db.prepare('SELECT status FROM registrations WHERE id = ?').get(reg3.id).status, 'pending', 'заявка привязана к обезличенной карточке');
+
+  // Уборка.
+  journal.withConsentErasure(db, () => {
+    db.prepare("DELETE FROM registrations WHERE email IN ('sokr@example.com', 'nepoln@example.com', 'privyaz@example.com')").run();
+    for (const id of [card, he, initials, gone]) {
+      db.prepare('DELETE FROM results WHERE player_id = ?').run(id);
+      db.prepare('DELETE FROM player_accounts WHERE player_id = ?').run(id);
+      db.prepare('DELETE FROM consents WHERE player_id = ?').run(id);
+      db.prepare('DELETE FROM players WHERE id = ?').run(id);
+    }
+  });
+  db.prepare("DELETE FROM write_attempts").run();
+  return 'одна фамилия и инициалы находятся (пол сверяется), ручное добавление стоп, поле поиска привязывает к любой карточке («Фамилия (Город)», «#id»), ФИО и дата дописываются, чужое имя не затирается, обезличенная карточка закрыта, ошибки не трогают заявку';
+});
+
 await check('турниры (ТЗ 4.3): поля город/начало/тип/возраст, статус от дат, фильтры на /tournaments', async () => {
   const { jar } = await login(ADMIN.user, ADMIN.pass);
   const _csrf = tokenFrom((await http('/admin/tournaments', { jar })).text);
