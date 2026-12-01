@@ -102,9 +102,11 @@ export const UPLOAD_PROFILES = {
   // принимаем и их (01.12.2026: бухгалтер не мог загрузить учредительные документы).
   // imageMaxSide — потолок стороны картинки: скан листа A4 при 300 dpi — 3508 px; ужать
   // его до витринных 1600 значит сделать мелкий шрифт нечитаемым.
-  documents: { kinds: ['pdf', 'document', 'image'], maxBytes: 20 * 1024 * 1024, imageMaxSide: SCAN_MAX_SIDE },
+  // 50 МБ (решение Алекса 01.12.2026): цветной скан устава на 20–30 листов весит 30–40 МБ.
+  // Потолок прокси — 64 МБ на запрос (deploy/set-upload-limit.sh), 50 оставляет запас.
+  documents: { kinds: ['pdf', 'document', 'image'], maxBytes: 50 * 1024 * 1024, imageMaxSide: SCAN_MAX_SIDE },
   // Закрытые документы федерации (только super-admin): сканы могут быть картинками.
-  'internal-doc': { kinds: ['pdf', 'document', 'image'], maxBytes: 20 * 1024 * 1024, imageMaxSide: SCAN_MAX_SIDE },
+  'internal-doc': { kinds: ['pdf', 'document', 'image'], maxBytes: 50 * 1024 * 1024, imageMaxSide: SCAN_MAX_SIDE },
 };
 
 /**

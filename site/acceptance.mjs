@@ -5411,7 +5411,7 @@ await check('публичный файл отдаётся защищённым �
 // разбор обрывал файл на 10 МБ при обещанных 20, сканы-картинки не принимались,
 // категория печаталась руками, документ нельзя было исправить.
 // ---------------------------------------------------------------------------
-await check('документы Федерации: категория из списка, скан картинкой, файл до 20 МБ, «Изменить» с новой редакцией', async () => {
+await check('документы Федерации: категория из списка, скан картинкой, файл до 50 МБ, «Изменить» с новой редакцией', async () => {
   const { jar } = await login(ADMIN.user, ADMIN.pass);
   const lib = (await http('/admin/library', { jar })).text;
   const _csrf = tokenFrom(lib);
@@ -5448,19 +5448,19 @@ await check('документы Федерации: категория из сп
   assert(!meta.exif, 'у скана не срезаны служебные данные снимка');
   eq(`${meta.width}x${meta.height}`, '2480x3508', 'скан A4 300 dpi ужат — мелкий текст станет нечитаемым');
 
-  // Файл больше 10 МБ, но в пределах 20 — проходит (раньше разбор обрывал его на 10).
-  const big = Buffer.concat([Buffer.from('%PDF-1.7\n', 'latin1'), Buffer.alloc(15 * 1024 * 1024, 0x20)]);
-  eq((await post({ title: 'Учредительный договор (приёмка)', category: 'Учредительные документы' }, [{ field: 'file', filename: 'dogovor.pdf', type: 'application/pdf', buffer: big }])).status, 302, '15 МБ');
-  assert(docBy('Учредительный договор (приёмка)'), 'PDF на 15 МБ не принят, хотя раздел обещает 20');
-  // Больше 20 — отказ с понятным текстом, без записи.
-  const huge = Buffer.concat([Buffer.from('%PDF-1.7\n', 'latin1'), Buffer.alloc(21 * 1024 * 1024, 0x20)]);
+  // Файл больше 10 МБ (раньше разбор обрывал его на 10) и больше прежних 20 — проходит.
+  const big = Buffer.concat([Buffer.from('%PDF-1.7\n', 'latin1'), Buffer.alloc(35 * 1024 * 1024, 0x20)]);
+  eq((await post({ title: 'Учредительный договор (приёмка)', category: 'Учредительные документы' }, [{ field: 'file', filename: 'dogovor.pdf', type: 'application/pdf', buffer: big }])).status, 302, '35 МБ');
+  assert(docBy('Учредительный договор (приёмка)'), 'PDF на 35 МБ не принят, хотя раздел обещает 50');
+  // Больше 50 — отказ с понятным текстом, без записи.
+  const huge = Buffer.concat([Buffer.from('%PDF-1.7\n', 'latin1'), Buffer.alloc(51 * 1024 * 1024, 0x20)]);
   const hb = uploadsCount();
   const rej = await post({ title: 'Слишком большой (приёмка)', category: 'Прочее' }, [{ field: 'file', filename: 'huge.pdf', type: 'application/pdf', buffer: huge }]);
   eq(rej.status, 302, 'перевес отвечает редиректом с ошибкой');
-  assert(!docBy('Слишком большой (приёмка)'), 'принят файл больше 20 МБ');
+  assert(!docBy('Слишком большой (приёмка)'), 'принят файл больше 50 МБ');
   eq(uploadsCount(), hb, 'перевес оставил запись загрузки');
   const msg = (await http('/admin/library', { jar })).text;
-  assert(/больше 20 МБ/.test(msg), 'нет понятного сообщения о пределе 20 МБ');
+  assert(/больше 50 МБ/.test(msg), 'нет понятного сообщения о пределе 50 МБ');
 
   // Публично: учредительные — на «О Федерации» и в «Документах», тип плитки — по файлу.
   const fed = (await http('/federation')).text;
@@ -5501,7 +5501,7 @@ await check('документы Федерации: категория из сп
     if (row) { db.prepare('DELETE FROM federation_documents WHERE id = ?').run(row.id); up.deleteUpload(db, row.upload_id, UPLOAD_DIR); }
   }
   db.prepare('DELETE FROM write_attempts').run();
-  return `список категорий; скан 2480×3508 без служебных данных; 15 МБ принят, 21 МБ — отказ; правка без файла и с новой редакцией; старая категория сохраняется; предел на форме ${docLimit} МБ`;
+  return `список категорий; скан 2480×3508 без служебных данных; 35 МБ принят, 51 МБ — отказ; правка без файла и с новой редакцией; старая категория сохраняется; предел на форме ${docLimit} МБ`;
 });
 
 await check('согласование старой заявки с файлами переносит документы на карточку турнира', async () => {
