@@ -203,6 +203,14 @@ export async function auditSite({ base, user, pass, cabinet, chromium, executabl
         }
         if (!res || res.status() >= 400 || !/text\/html/.test(res.headers()['content-type'] || '')) continue;
         await page.evaluate(() => document.fonts && document.fonts.ready);
+        // Свёрнутые блоки (<details>: «приказ, срок» в «Игроках», разделы инструкции) раскрываются:
+        // их содержимое тоже должно помещаться. Всплывающие (содержимое position:absolute — мультивыбор,
+        // форма «Это дубль…») закрываются обратно: они и задуманы поверх соседей.
+        await page.evaluate(() => document.querySelectorAll('details:not([open])').forEach((d) => {
+          d.open = true;
+          const popup = [...d.children].some((c) => c.tagName !== 'SUMMARY' && /absolute|fixed/.test(getComputedStyle(c).position));
+          if (popup) d.open = false;
+        }));
         const found = await page.evaluate(measure);
         for (const f of found) findings.push({ width, path, ...f });
         if (width === widths[0] && !pagesSeen.includes(path)) pagesSeen.push(path);
