@@ -43,7 +43,11 @@ export function siteText(db, key) {
 export function saveText(db, key, value) {
   const spec = SITE_TEXTS.find((t) => t.key === key);
   if (!spec) throw new Error('unknown text key');
-  const v = String(value || '').replace(/\r\n/g, '\n').trim().slice(0, spec.max);
+  let v = String(value || '').replace(/\r\n?/g, '\n');
+  // Однострочный текст (заголовок, подпись) правится в textarea, чтобы заготовка была видна
+  // целиком; перенос строки в нём не нужен — склеиваем в пробел.
+  if (!spec.multiline) v = v.replace(/\s*\n\s*/g, ' ');
+  v = v.trim().slice(0, spec.max);
   if (v) db.prepare(`INSERT INTO site_texts (key, value, updated_at) VALUES (?, ?, datetime('now')) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`).run(key, v);
   else db.prepare('DELETE FROM site_texts WHERE key = ?').run(key);
   loadTexts(db);

@@ -51,7 +51,7 @@
     %>
     <form class="player-search" method="get" action="/admin/players" role="search" data-player-search>
       <label for="players-q" class="visually-hidden">Найти игрока</label>
-      <input id="players-q" name="q" type="search" value="<%= q %>" placeholder="Найти игрока: фамилия, город, РНИ или #id" autocomplete="off" maxlength="80">
+      <input id="players-q" name="q" type="search" value="<%= q %>" placeholder="Фамилия, город, РНИ, #номер" autocomplete="off" maxlength="80">
       <button class="btn btn--secondary btn--small" type="submit">Найти</button>
       <% if (q) { %><a class="btn btn--secondary btn--small" href="/admin/players">Все</a><% } %>
       <span class="muted small" data-player-search-count hidden></span>
@@ -69,7 +69,7 @@
           <% players.forEach(function (p) { %>
             <tr data-player-row data-search="<%= (String(p.id) + ' ' + p.full_name + ' ' + (p.city || '') + ' ' + (p.rni || '')).toLowerCase().replace(/ё/g, 'е') %>">
               <td><%= p.id %></td>
-              <td class="name-cell">
+              <td><div class="name-cell">
                 <input form="edit-player-<%= p.id %>" name="last_name" value="<%= p.nameParts.last %>" maxlength="60" required placeholder="Фамилия" aria-label="Фамилия">
                 <%
                 /* Имя в строке правки НЕ required: карточки из импорта заводятся одной
@@ -77,7 +77,7 @@
                 %>
                 <input form="edit-player-<%= p.id %>" name="first_name" value="<%= p.nameParts.first %>" maxlength="60" placeholder="Имя" aria-label="Имя">
                 <input form="edit-player-<%= p.id %>" name="middle_name" value="<%= p.nameParts.middle %>" maxlength="60" placeholder="Отчество" aria-label="Отчество">
-              </td>
+              </div></td>
               <td><input form="edit-player-<%= p.id %>" name="city" value="<%= p.city %>" maxlength="80" required></td>
               <td><input form="edit-player-<%= p.id %>" name="rni" value="<%= p.rni || '' %>" maxlength="32" pattern="[0-9A-Za-z-]+" size="8"></td>
               <td>

@@ -2260,6 +2260,10 @@ await check('тексты сайта (ТЗ п. 5): заголовок/подво
   eq((await http('/admin/texts', { method: 'POST', form: { _csrf, key: 'federation-about', value: 'Первый абзац.\n\nВторой абзац.' }, jar })).status, 302, 'сохранение «О Федерации»');
   const fed = await http('/federation');
   assert(/<p>Первый абзац\.<\/p>\s*<p>Второй абзац\.<\/p>/.test(fed.text), 'абзацы «О Федерации» не разбиты');
+  // Однострочный текст правится в textarea (02.12.2026): перенос строки склеивается в пробел.
+  assert(!/<input id="tx-/.test(adm.text) && /<textarea id="tx-home-title"[^>]*rows="2"/.test(adm.text), 'однострочный текст не в textarea');
+  eq((await http('/admin/texts', { method: 'POST', form: { _csrf, key: 'partners-title', value: 'Наши\r\n  партнёры' }, jar })).status, 302, 'сохранение подписи');
+  eq(db.prepare("SELECT value FROM site_texts WHERE key = 'partners-title'").get().value, 'Наши партнёры', 'перенос в однострочном тексте не склеен');
   eq((await http('/admin/texts', { method: 'POST', form: { _csrf, key: 'nope', value: 'x' }, jar })).status, 302, 'ответ на чужой ключ');
   eq(db.prepare("SELECT COUNT(*) AS n FROM site_texts WHERE key = 'nope'").get().n, 0, 'чужой ключ не сохраняется');
   eq((await http('/admin/texts', { method: 'POST', form: { _csrf, key: 'home-title', value: '   ' }, jar })).status, 302, 'очистка');
@@ -2267,7 +2271,7 @@ await check('тексты сайта (ТЗ п. 5): заголовок/подво
   db.prepare('DELETE FROM site_texts').run();
   const { loadTexts } = await import('./server/lib/texts.mjs'); loadTexts(db);
   db.prepare('DELETE FROM write_attempts').run();
-  return 'заголовок и абзацы правятся, HTML экранирован, чужой ключ отбит, пусто → заготовка; «оплата участия» с главной убрана';
+  return 'заголовок и абзацы правятся, HTML экранирован, перенос в однострочном склеен, чужой ключ отбит, пусто → заготовка; «оплата участия» с главной убрана';
 });
 
 await check('сетка, слой 1 — круговая группа: клетки N×N, победитель по сетам, места (победы → личная встреча → сеты), запись мест в результаты', async () => {
@@ -8354,6 +8358,23 @@ await check('адаптив: бургер-меню, одна колонка, т�
     } finally {
       await page.close();
     }
+  });
+
+  // РАЗМЕРЫ ПОЛЕЙ (02.12.2026, просьба Алекса после «Игроков», где пол показывал одну букву, а
+  // город — три): обход всего сайта и админки на ширине компьютера и телефона. Ни один список
+  // не обрезает свой вариант, поле — значение или подсказку, кнопка — текст; поля, кнопки и
+  // подписи не наползают; страница не шире экрана. Поле уже во всю ширину телефона — предел
+  // экрана, а не ошибка (печатается в отчёте, но проверку не валит).
+  await check('разметка: поля, списки и кнопки не обрезают текст и не наползают (компьютер 1280 и телефон 390)', async () => {
+    const { auditSite } = await import('./tools/layout-audit.mjs');
+    const { chromium } = await import('playwright');
+    const report = await auditSite({ base: inst.base, user: ADMIN.user, pass: ADMIN.pass, chromium, executablePath: CHROMIUM });
+    assert(report.pages.length >= 40, `обойдено мало страниц: ${report.pages.length}`);
+    assert(report.pages.includes('/admin/players') && report.pages.includes('/admin/texts'), 'обход не дошёл до админки');
+    const errors = report.findings.filter((f) => !f.limit);
+    assert(!errors.length, errors.slice(0, 6).map((f) => `[${f.width}] ${f.path} ${f.kind}: ${f.what} — ${f.detail}`).join('; '));
+    const limits = report.findings.filter((f) => f.limit).length;
+    return `страниц ${report.pages.length} × 2 ширины, ошибок 0, пределов экрана ${limits}`;
   });
 
   await browser.close();

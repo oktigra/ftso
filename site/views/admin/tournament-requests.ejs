@@ -49,8 +49,8 @@
             <form method="post" action="/admin/tournament-requests/<%= r.id %>/reject" class="inline-form">
               <input type="hidden" name="_csrf" value="<%= csrfToken %>">
               <div class="field">
-                <label for="tr-reason-<%= r.id %>">Причина отказа</label>
-                <input id="tr-reason-<%= r.id %>" name="reason" maxlength="300" placeholder="необязательно, но её увидит организатор">
+                <label for="tr-reason-<%= r.id %>">Причина отказа (её увидит организатор)</label>
+                <input id="tr-reason-<%= r.id %>" name="reason" maxlength="300" placeholder="необязательно">
               </div>
               <button class="btn btn--danger btn--small" type="submit">Отклонить</button>
             </form>

@@ -15,11 +15,10 @@
         <input type="hidden" name="key" value="<%= t.key %>">
         <div class="field">
           <label for="tx-<%= t.key %>"><%= t.label %></label>
-          <% if (t.multiline) { %>
-            <textarea id="tx-<%= t.key %>" name="value" rows="<%= t.max > 1000 ? 8 : 3 %>" maxlength="<%= t.max %>" placeholder="<%= t.fallback %>"><%= t.value %></textarea>
-          <% } else { %>
-            <input id="tx-<%= t.key %>" name="value" maxlength="<%= t.max %>" value="<%= t.value %>" placeholder="<%= t.fallback %>">
-          <% } %>
+          <%# Однострочные тексты — тоже textarea (02.12.2026): заготовка (серая подсказка) бывает
+              длиннее поля, и в однострочном поле на телефоне была видна только её половина.
+              Переносы строк в однострочном тексте сервер склеивает в пробел (saveText). %>
+          <textarea id="tx-<%= t.key %>" name="value" rows="<%= t.multiline ? (t.max > 1000 ? 8 : 3) : 2 %>" maxlength="<%= t.max %>" placeholder="<%= t.fallback %>"><%= t.value %></textarea>
         </div>
         <div class="inline-form"><button class="btn btn--secondary btn--small" type="submit">Сохранить</button></div>
       </form>
