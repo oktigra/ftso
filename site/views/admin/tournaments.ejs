@@ -6,7 +6,7 @@
   <h1>Турниры</h1>
   <%- include('_shell') %>
 
-  <div class="panel">
+  <div class="panel" id="add-tournament">
     <h2>Добавить турнир</h2>
     <p class="inline-form"><a class="btn btn--secondary btn--small" href="/admin/tournaments/import">Импорт турнира из текста протокола</a><span class="muted">сетки, группы, матчи и места — одной вставкой</span></p>
     <%
@@ -76,7 +76,7 @@
       «предстоящий / идёт / завершён» считается от дат сам.</p>
   </div>
 
-  <div class="panel">
+  <div class="panel" id="list">
     <h2>Список (<%= tournaments.length %>)</h2>
     <p class="muted">Черновик виден только здесь; «Опубликовать» показывает турнир в календаре и на сайте (и включает его результаты в рейтинг). «Редактировать» открывает поля строки.</p>
     <%

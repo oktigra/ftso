@@ -1,7 +1,7 @@
 // Вертикаль рейтинга. Движок из /rating/ ВЫЗЫВАЕТСЯ как модуль и НЕ переписывается:
 // сервис только собирает вход из SQLite, кладёт итог в rating_cache и считает
 // «Изменение» на УРОВНЕ САЙТА (движок остаётся снимком, дельту не считает).
-import { computeStandings, DEFAULT_CONFIG } from '../../../rating/rating.mjs';
+import { computeStandings, DEFAULT_CONFIG, isInWindow } from '../../../rating/rating.mjs';
 import { ageOn, sliceAge, ageLabel, slicesFor } from './age.mjs';
 import {
   RATING_GROUPS, RATING_GROUP_RU, LIST_DISCIPLINES, LIST_DISCIPLINE_RU, LIST_KEYS, listKey,
@@ -102,35 +102,28 @@ export function collectEngineInput(db, discipline = 'single', group = 'adult') {
   return { tournaments, results, matches, config: RATING_CONFIG };
 }
 
-/** Город/пол/группа — для показа и фильтров §4.4; движку они не нужны. */
-function playerMeta(db) {
-  const rows = db.prepare('SELECT id, full_name, city, sex, age_group FROM players').all();
-  return new Map(rows.map((r) => [r.id, r]));
-}
-
-function rowsWithMeta(standings, meta) {
-  return standings.players.map((p) => {
-    const m = meta.get(p.playerId) || {};
-    return {
-      rank: p.rank,
-      playerId: p.playerId,
-      playerName: p.playerName,
-      city: m.city || '',
-      sex: m.sex || '',
-      ageGroup: m.age_group || null,
-      ratingPoints: p.ratingPoints,
-      counted: p.counted,
-      totalInWindow: p.totalInWindow,
-    };
-  });
+/**
+ * Строка снимка — ТОЛЬКО итог расчёта по номеру карточки: место, очки, зачёты.
+ * ФИО, город, пол, группа в снимок НЕ кладутся (решение Алекса 02.12.2026): рейтинг
+ * привязан к номеру игрока, а всё, что про человека, берётся из карточки в момент
+ * показа (withPlayerCards). Исправили карточку — на сайте сразу новое, без пересчёта.
+ * Снимки до 02.12.2026 ещё содержат копию ФИО — на витрине она не используется.
+ */
+function snapshotRows(standings) {
+  return standings.players.map((p) => ({
+    rank: p.rank,
+    playerId: p.playerId,
+    ratingPoints: p.ratingPoints,
+    counted: p.counted,
+    totalInWindow: p.totalInWindow,
+  }));
 }
 
 /**
- * Снимок = вывод движка по шести спискам + метаданные игроков, чтобы витрина не зависела
- * от JOIN. ДАТА РОЖДЕНИЯ В СНИМОК НЕ КЛАДЁТСЯ: возраст считается на выдаче, живьём.
+ * Снимок = вывод движка по шести спискам. ДАННЫХ О ЧЕЛОВЕКЕ В СНИМКЕ НЕТ: ни ФИО,
+ * ни города, ни даты рождения — они живут только в карточке игрока.
  */
 export function buildSnapshot(db, { asOf } = {}) {
-  const meta = playerMeta(db);
   const lists = {};
   const warnings = [];
   let status = RATING_CONFIG.ratingStatus;
@@ -142,7 +135,7 @@ export function buildSnapshot(db, { asOf } = {}) {
       const st = computeStandings({ tournaments: input.tournaments, results: input.results, matches: input.matches, config: RATING_CONFIG, ...(asOf ? { asOf } : {}) });
       status = st.ratingStatus;
       at = st.asOf;
-      lists[key] = rowsWithMeta(st, meta);
+      lists[key] = snapshotRows(st);
       warnings.push(...st.warnings.map((w) => `${key}: ${w}`));
     }
   }
@@ -196,6 +189,42 @@ export function saveSnapshot(db, snapshot, keep) {
   return info.lastInsertRowid;
 }
 
+/**
+ * ОБЪЕДИНЕНИЕ КАРТОЧЕК и снимки (02.12.2026). Снимок помнит номер карточки; когда дубль
+ * #drop сливается в #keep, его строки в сохранённых снимках переходят на #keep — иначе
+ * до пересчёта на сайте висела бы строка «Игрок удалён», а история мест игрока
+ * оборвалась бы. Места и очки не трогаем: если в одном списке были обе карточки,
+ * их общие очки сложит только пересчёт (раздел «Рейтинг» покажет, что он нужен).
+ */
+export function remapSnapshotPlayer(db, dropId, keepId) {
+  const rows = db.prepare('SELECT id, standings_json FROM rating_cache').all();
+  const update = db.prepare('UPDATE rating_cache SET standings_json = ? WHERE id = ?');
+  let touched = 0;
+  for (const row of rows) {
+    let data;
+    try {
+      data = JSON.parse(row.standings_json);
+    } catch {
+      continue;
+    }
+    let changed = false;
+    const lists = data.lists ? Object.values(data.lists) : [data.players, data.doubles, data.mixed].filter(Array.isArray);
+    for (const list of lists) {
+      for (const p of list) {
+        if (p.playerId === dropId) {
+          p.playerId = keepId;
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      update.run(JSON.stringify(data), row.id);
+      touched += 1;
+    }
+  }
+  return touched;
+}
+
 /** Два последних снимка: [последний, предыдущий]. Пусто -> []. */
 export function lastSnapshots(db, n = 2) {
   return db
@@ -228,41 +257,47 @@ export function withChange(current, previous) {
   });
 }
 
-// --- обезличивание на отрисовке -------------------------------------------
+// --- данные игрока на отрисовке: из карточки, по номеру ----------------------
 
 export const ERASED_LABEL = 'Игрок удалён';
 
 /**
- * ОДИН слой обезличивания на ДВА случая:
+ * ОДНА ДВЕРЬ «ЧЕЛОВЕК В СТРОКЕ РЕЙТИНГА». Снимок знает только номер карточки, место
+ * и очки; ФИО, город, пол, группа, возраст, срезы и фото берутся здесь из карточки
+ * игрока В МОМЕНТ ПОКАЗА. Поэтому правка карточки (дописали имя и отчество, исправили
+ * опечатку, сменили город) сразу видна в рейтинге, на главной, в выгрузках и в посеве —
+ * пересчитывать рейтинг ради этого не нужно (02.12.2026). Места и очки по-прежнему
+ * меняет только пересчёт.
+ *
+ * Здесь же ОБЕЗЛИЧИВАНИЕ, на два случая:
  *  - игрок ОБЕЗЛИЧЕН по ст. 21 (anonymized_at заполнен)          -> «Игрок удалён»;
  *  - игрока больше нет в БД (снесён из админки, снимок старый)    -> «Игрок удалён».
  *
- * СОГЛАСИЕ НА ВИТРИНУ БОЛЬШЕ НЕ ВЛИЯЕТ (ТЗ ред. 6, модель РТТ): результаты
- * соревнований публикуются на основании участия в них (п. 5 ч. 1 ст. 6 152-ФЗ,
- * 329-ФЗ), а не согласия, и отзыв согласия строку в рейтинге не меняет.
- * Прежнего «Скрыто по заявлению» нет.
+ * СОГЛАСИЕ НА ВИТРИНУ НЕ ВЛИЯЕТ (ТЗ ред. 6, модель РТТ): результаты соревнований
+ * публикуются на основании участия в них (п. 5 ч. 1 ст. 6 152-ФЗ, 329-ФЗ), а не
+ * согласия, и отзыв согласия строку в рейтинге не меняет.
  *
  * МЕСТО И ОЧКИ СОХРАНЯЮТСЯ и у обезличенного. Выкинуть строку нельзя: места
- * соперников уедут вверх и опубликованная таблица перестанет биться с расчётом
- * движка. Движок и снимки работают с РЕАЛЬНЫМИ данными — прячем только на выдаче.
- *
- * Здесь же — ВОЗРАСТ ЖИВЬЁМ: полные годы на сегодня от birth_date (в снимке даты
- * нет), срезы и признак фотографии. Обезличенному ничего из этого не даётся.
+ * соперников уедут вверх и опубликованная таблица перестанет биться с расчётом движка.
  */
-export function anonymizeForPublic(db, players, { on } = {}) {
-  const state = new Map(
+export function withPlayerCards(db, players, { on } = {}) {
+  const card = new Map(
     db
-      .prepare('SELECT id, anonymized_at, birth_date, photo_upload_id FROM players')
+      .prepare('SELECT id, full_name, city, sex, age_group, anonymized_at, birth_date, photo_upload_id FROM players')
       .all()
       .map((r) => [r.id, r]),
   );
   return players.map((p) => {
-    const row = state.get(p.playerId);
+    const row = card.get(p.playerId);
     if (row && !row.anonymized_at) {
       const age = ageOn(row.birth_date, on); // на витрину — полные годы
       const forSlice = sliceAge(row.birth_date, on); // в срезы — по году рождения (РТТ)
       return {
         ...p,
+        playerName: row.full_name,
+        city: row.city || '',
+        sex: row.sex || '',
+        ageGroup: row.age_group || null,
         age,
         ageLabel: ageLabel(age),
         slices: slicesFor(forSlice),
@@ -286,8 +321,9 @@ export function anonymizeForPublic(db, players, { on } = {}) {
 
 /**
  * То, что нужно витрине: игроки со стрелками, статус, дата актуальности.
- * ЕДИНСТВЕННАЯ дверь публичной выдачи рейтинга (/rating, /rating.csv, ТОП-5
- * на главной, профиль) — поэтому обезличивание стоит здесь, а не в каждом шаблоне.
+ * ЕДИНСТВЕННАЯ дверь публичной выдачи рейтинга (/rating, /rating.csv, ТОП на главной,
+ * профиль, посев) — поэтому данные из карточки и обезличивание подставляются здесь,
+ * а не в каждом шаблоне.
  * Админка ходит мимо, через lastSnapshots: у неё законный доступ к данным.
  */
 export function currentStandings(db) {
@@ -299,7 +335,7 @@ export function currentStandings(db) {
   for (const key of LIST_KEYS) {
     const cur = tableFor(current.data, key);
     const before = prev && prev.lists ? { players: tableFor(prev, key) } : null;
-    lists[key] = anonymizeForPublic(db, withChange({ players: cur }, before));
+    lists[key] = withPlayerCards(db, withChange({ players: cur }, before));
   }
   return {
     snapshotId: current.id,
@@ -422,6 +458,65 @@ export function playerProfile(db, playerId) {
     results,
     matches: matchRows,
   };
+}
+
+// --- раздел «Рейтинг» в админке (02.12.2026) -----------------------------------
+
+/**
+ * ЧТО ИЗМЕНИТ ПЕРЕСЧЁТ, если нажать его сейчас: расчёт «вхолостую» (снимок не
+ * сохраняется) и сравнение с последним снимком по каждому списку и номеру игрока.
+ * Пустой список изменений — рейтинг на сайте актуален, нажимать не нужно.
+ * Правка ФИО/города в карточке сюда не попадает: на сайте она видна сразу.
+ */
+export function pendingChanges(db) {
+  const [last] = lastSnapshots(db, 1);
+  const fresh = buildSnapshot(db);
+  const changes = [];
+  for (const key of LIST_KEYS) {
+    const before = new Map(tableFor(last && last.data, key).map((p) => [p.playerId, p]));
+    const after = new Map(tableFor(fresh, key).map((p) => [p.playerId, p]));
+    for (const id of new Set([...before.keys(), ...after.keys()])) {
+      const b = before.get(id) || null;
+      const a = after.get(id) || null;
+      if (b && a && b.rank === a.rank && b.ratingPoints === a.ratingPoints) continue;
+      changes.push({
+        key,
+        playerId: id,
+        before: b ? { rank: b.rank, points: b.ratingPoints } : null,
+        after: a ? { rank: a.rank, points: a.ratingPoints } : null,
+      });
+    }
+  }
+  changes.sort((x, y) => LIST_KEYS.indexOf(x.key) - LIST_KEYS.indexOf(y.key)
+    || ((x.after || x.before).rank - (y.after || y.before).rank));
+  return { hasSnapshot: Boolean(last), asOf: fresh.asOf, changes };
+}
+
+/**
+ * Турниры с результатами — что идёт в рейтинг и до какого дня. Черновик в рейтинг не
+ * идёт; опубликованный — пока дата окончания в окне 52 недель от сегодняшнего расчёта.
+ */
+export function ratingTournaments(db, asOf) {
+  const rows = db
+    .prepare(
+      `SELECT t.id, t.name, t.end_date, t.category, t.is_published, ${GROUP_SQL} AS grp,
+              (SELECT COUNT(*) FROM results r WHERE r.tournament_id = t.id) AS results
+         FROM tournaments t
+        WHERE EXISTS (SELECT 1 FROM results r WHERE r.tournament_id = t.id)
+        ORDER BY t.end_date DESC, t.id DESC`,
+    )
+    .all();
+  return rows.map((t) => {
+    const until = new Date(`${t.end_date}T00:00:00Z`);
+    until.setUTCDate(until.getUTCDate() + WINDOW_DAYS - 1);
+    return {
+      ...t,
+      groupRu: RATING_GROUP_RU[t.grp] || t.grp,
+      drawSize: drawSizeFromCategory(t.category),
+      inWindow: Boolean(t.is_published) && isInWindow(t.end_date, asOf, WINDOW_DAYS),
+      countsUntil: until.toISOString().slice(0, 10),
+    };
+  });
 }
 
 export const STATUS_RU = {

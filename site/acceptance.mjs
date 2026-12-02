@@ -1103,6 +1103,136 @@ await check('ТЗ 4.4: экспорт Excel (.xlsx — настоящий zip/OO
   return `xlsx: zip с ${names.length} частями, лист с шапкой и строками; /rating/print без шапки сайта, с кнопкой печати`;
 });
 
+// РЕЙТИНГ ПРИВЯЗАН К НОМЕРУ КАРТОЧКИ (02.12.2026): ФИО, город, пол — из карточки при
+// показе, без пересчёта; раздел «Рейтинг» в админке; объединение карточек — без «Игрок удалён».
+await check('ФИО в рейтинге — из карточки: правка видна сразу везде, без пересчёта', async () => {
+  const shown = currentStandings(db);
+  const target = shown.players[0];
+  const row = db.prepare('SELECT full_name, city FROM players WHERE id = ?').get(target.playerId);
+  const snapsBefore = db.prepare('SELECT COUNT(*) AS n FROM rating_cache').get().n;
+  const snap = db.prepare('SELECT standings_json FROM rating_cache ORDER BY id DESC LIMIT 1').get().standings_json;
+  assert(!snap.includes('"playerName"') && !snap.includes('"city"'), 'в новом снимке осталась копия ФИО или города');
+  try {
+    db.prepare('UPDATE players SET full_name = ?, city = ? WHERE id = ?').run('Карточкина Новая Исправленная', 'Новгородок', target.playerId);
+    const page = await http('/rating');
+    assert(page.text.includes('Карточкина Новая Исправленная') && page.text.includes('Новгородок'), '/rating: не новое ФИО или город');
+    assert(!page.text.includes(`>${row.full_name}<`), '/rating: осталось старое ФИО');
+    const home = await http('/');
+    assert(home.text.includes('Карточкина Новая Исправленная'), 'главная: не новое ФИО');
+    const csv = await http('/rating.csv');
+    assert(csv.text.includes('Карточкина Новая Исправленная'), 'CSV: не новое ФИО');
+    const found = await http('/rating?q=' + encodeURIComponent('Карточкина'));
+    assert(found.text.includes('Карточкина Новая Исправленная'), 'поиск по рейтингу не находит по новой фамилии');
+    const prof = await http(`/player/${target.playerId}`);
+    assert(prof.text.includes('Карточкина Новая Исправленная'), 'профиль: не новое ФИО');
+    eq(db.prepare('SELECT COUNT(*) AS n FROM rating_cache').get().n, snapsBefore, 'пересчёта не было, а снимок добавился');
+    const now = currentStandings(db).players.find((p) => p.playerId === target.playerId);
+    eq(now.rank, target.rank, 'место не должно меняться от правки ФИО');
+    eq(now.ratingPoints, target.ratingPoints, 'очки не должны меняться от правки ФИО');
+  } finally {
+    db.prepare('UPDATE players SET full_name = ?, city = ? WHERE id = ?').run(row.full_name, row.city, target.playerId);
+  }
+  return `игрок №${target.playerId}: новое ФИО и город сразу на /rating, главной, в CSV, поиске и профиле; снимков столько же (${snapsBefore}), место и очки те же`;
+});
+
+await check('раздел «Рейтинг»: вкладка, «актуален», что изменит пересчёт, «требует внимания»', async () => {
+  db.prepare('DELETE FROM login_attempts').run();
+  const { jar } = await login(ADMIN.user, ADMIN.pass);
+  // Пересчёт «с чистого листа», чтобы снимок совпадал с данными.
+  db.prepare("UPDATE rating_cache SET computed_at = datetime('now', '-1 minute')").run();
+  recompute(db, { staleLockMinutes: 5, keepSnapshots: 24 });
+  const page = await http('/admin/rating', { jar });
+  eq(page.status, 200, 'GET /admin/rating');
+  assert(/<a href="\/admin\/rating" aria-current="page">Рейтинг<\/a>/.test(page.text), 'нет вкладки «Рейтинг» в верхней панели');
+  assert(page.text.includes('Рейтинг на сайте актуален'), 'после пересчёта нет «актуален»');
+  assert(page.text.includes('action="/admin/rating/recompute"'), 'нет кнопки пересчёта');
+  assert(/МСК/.test(page.text), 'время пересчёта не по Москве');
+  assert(page.text.includes('/admin/players/ranks') && page.text.includes('/rating/metodika'), 'нет ссылок на разряды и методику');
+  const dash0 = await http('/admin', { jar });
+  assert(!/рейтинг ждёт пересчёта/.test(dash0.text), '«требует внимания» без причины');
+  assert(dash0.text.includes('href="/admin/rating"'), 'в «Сводке» нет ссылки на раздел');
+  // Новый результат — пересчёт нужен: видно в разделе и сверху любой страницы.
+  const tid = Number(db.prepare("INSERT INTO tournaments (name, end_date, category, city, is_published, rating_group) VALUES ('Проверка раздела рейтинга', date('now','-3 days'), 'D', 'Ярцево', 1, 'adult')").run().lastInsertRowid);
+  const pid = Number(db.prepare("INSERT INTO players (full_name, city, sex, is_public) VALUES ('Разделова Анна', 'Ярцево', 'F', 1)").run().lastInsertRowid);
+  db.prepare("INSERT INTO results (tournament_id, player_id, place, discipline) VALUES (?, ?, 1, 'single')").run(tid, pid);
+  try {
+    const page2 = await http('/admin/rating', { jar });
+    assert(/Пересчёт изменит места или очки у игроков: \d+/.test(page2.text), 'нет «что изменит пересчёт»');
+    assert(page2.text.includes('Разделова Анна') && page2.text.includes('нет в списке'), 'в изменениях нет нового игрока');
+    assert(page2.text.includes('Проверка раздела рейтинга') && /да, до \d{2}\.\d{2}\.\d{4}/.test(page2.text), 'турнир не показан в зачёте с датой');
+    const players = await http('/admin/players', { jar });
+    assert(/admin-attention[\s\S]*рейтинг ждёт пересчёта/.test(players.text), 'нет «требует внимания: рейтинг ждёт пересчёта»');
+    const _csrf = tokenFrom(page2.text);
+    db.prepare("UPDATE rating_cache SET computed_at = datetime('now', '-1 minute')").run(); // окно «не чаще 10 с»
+    const rc = await http('/admin/rating/recompute', { method: 'POST', form: { _csrf }, jar });
+    eq(rc.status, 302, 'пересчёт из раздела');
+    assert(/\/admin\/rating$/.test(rc.location || ''), 'после пересчёта не вернулись в раздел');
+    const page3 = await http('/admin/rating', { jar });
+    assert(page3.text.includes('Рейтинг пересчитан') && page3.text.includes('Рейтинг на сайте актуален'), 'после пересчёта не «актуален»');
+  } finally {
+    db.prepare('DELETE FROM tournaments WHERE id = ?').run(tid);
+    db.prepare('DELETE FROM players WHERE id = ?').run(pid);
+    db.prepare("UPDATE rating_cache SET computed_at = datetime('now', '-1 minute')").run();
+    recompute(db, { staleLockMinutes: 5, keepSnapshots: 24 });
+  }
+  return 'вкладка есть, «актуален» после пересчёта; новый результат → список изменений, турнир «в зачёте до …», плашка «рейтинг ждёт пересчёта»; кнопка из раздела возвращает в раздел';
+});
+
+await check('объединение карточек: строки рейтинга переходят на оставшуюся, без «Игрок удалён»', async () => {
+  const { mergePlayers } = await import('./server/lib/player-merge.mjs');
+  const tid = Number(db.prepare("INSERT INTO tournaments (name, end_date, category, city, is_published, rating_group) VALUES ('Проверка слияния', date('now','-4 days'), 'D', 'Ярцево', 1, 'adult')").run().lastInsertRowid);
+  const ins = db.prepare("INSERT INTO players (full_name, city, sex, is_public) VALUES (?, 'Ярцево', 'F', 1)");
+  const keep = Number(ins.run('Слиянова Мария Петровна').lastInsertRowid);
+  const drop = Number(ins.run('Слиянова').lastInsertRowid);
+  db.prepare("INSERT INTO results (tournament_id, player_id, place, discipline) VALUES (?, ?, 1, 'single')").run(tid, drop);
+  try {
+    db.prepare("UPDATE rating_cache SET computed_at = datetime('now', '-1 minute')").run();
+    recompute(db, { staleLockMinutes: 5, keepSnapshots: 24 });
+    const summary = mergePlayers(db, keep, drop);
+    assert(summary.snapshotsRemapped >= 1, 'снимки не переписаны на оставшуюся карточку');
+    const row = currentStandings(db).players.find((p) => p.playerId === keep);
+    assert(row, 'оставшейся карточки нет в рейтинге до пересчёта');
+    eq(row.playerName, 'Слиянова Мария Петровна', 'ФИО в рейтинге не из оставшейся карточки');
+    assert(!currentStandings(db).players.some((p) => p.playerId === drop), 'номер дубля остался в рейтинге');
+    const page = await http('/rating');
+    assert(page.text.includes('Слиянова Мария Петровна'), 'на /rating нет оставшейся карточки');
+  } finally {
+    db.prepare('DELETE FROM tournaments WHERE id = ?').run(tid);
+    db.prepare('DELETE FROM players WHERE id IN (?, ?)').run(keep, drop);
+    db.prepare("UPDATE rating_cache SET computed_at = datetime('now', '-1 minute')").run();
+    recompute(db, { staleLockMinutes: 5, keepSnapshots: 24 });
+  }
+  return 'дубль с результатом влит в полную карточку: в рейтинге сразу её номер и полное ФИО, «Игрок удалён» нет';
+});
+
+await check('инструкция: названия разделов и кнопок — рабочие ссылки', async () => {
+  db.prepare('DELETE FROM login_attempts').run();
+  const { jar } = await login(ADMIN.user, ADMIN.pass);
+  const guide = await http('/admin/guide', { jar });
+  eq(guide.status, 200, 'GET /admin/guide');
+  const body = guide.text.split('class="panel guide"')[1].split('</main>')[0];
+  const hrefs = [...new Set([...body.matchAll(/href="(\/[^"#]*)(#[^"]*)?"/g)].map((m) => m[1]))];
+  assert(hrefs.length >= 40, `ссылок в инструкции мало: ${hrefs.length}`);
+  const bad = [];
+  for (const h of hrefs) {
+    const r = await http(h, { jar });
+    if (r.status >= 400) bad.push(`${h} → ${r.status}`);
+  }
+  assert(!bad.length, `битые ссылки: ${bad.join(', ')}`);
+  // Якоря ведут на существующие блоки.
+  const anchors = [...new Set([...body.matchAll(/href="(\/[^"#]*)#([^"]+)"/g)].map((m) => `${m[1]}#${m[2]}`))];
+  for (const a of anchors) {
+    const [path, id] = a.split('#');
+    const r = await http(path, { jar });
+    assert(r.text.includes(`id="${id}"`), `нет места ${a}`);
+  }
+  assert(/<a href="\/admin">«Сводка»<\/a>/.test(body), 'нет ссылки на «Сводку»');
+  assert(body.includes('href="/admin/rating"'), 'нет ссылки на раздел «Рейтинг»');
+  const docx = await http('/admin/guide.docx', { jar });
+  eq(docx.status, 200, 'инструкция в Word собирается');
+  return `${hrefs.length} адресов и ${anchors.length} якорей — все открываются, Word собирается`;
+});
+
 // ===========================================================================
 section('10. Схема, миграция, конфигурация');
 
@@ -8835,8 +8965,8 @@ await check('роли: content-manager и news-editor входят, видят �
   mk('office_t', 'content-manager'); mk('news_t', 'news-editor');
   try {
     const expect = {
-      'content-manager': { ok: ['/admin', '/admin/news', '/admin/library', '/admin/directories/coaches', '/admin/feedback', '/admin/account'], no: ['/admin/players', '/admin/registrations', '/admin/tournaments', '/admin/vault', '/admin/users'] },
-      'news-editor': { ok: ['/admin', '/admin/news', '/admin/account'], no: ['/admin/library', '/admin/directories/coaches', '/admin/feedback', '/admin/players', '/admin/vault', '/admin/users'] },
+      'content-manager': { ok: ['/admin', '/admin/news', '/admin/library', '/admin/directories/coaches', '/admin/feedback', '/admin/account'], no: ['/admin/players', '/admin/registrations', '/admin/tournaments', '/admin/rating', '/admin/vault', '/admin/users'] },
+      'news-editor': { ok: ['/admin', '/admin/news', '/admin/account'], no: ['/admin/library', '/admin/directories/coaches', '/admin/feedback', '/admin/players', '/admin/rating', '/admin/vault', '/admin/users'] },
     };
     const report = [];
     for (const [u, role] of [['office_t', 'content-manager'], ['news_t', 'news-editor']]) {
@@ -8847,7 +8977,7 @@ await check('роли: content-manager и news-editor входят, видят �
       const menu = (await http('/admin', { jar })).text;
       const has = (href) => menu.includes(`href="${href}"`);
       assert(has('/admin/news') && has('/admin/account'), `${role}: в меню нет своих разделов`);
-      assert(!has('/admin/players') && !has('/admin/vault') && !has('/admin/users'), `${role}: в меню чужие разделы`);
+      assert(!has('/admin/players') && !has('/admin/rating') && !has('/admin/vault') && !has('/admin/users'), `${role}: в меню чужие разделы`);
       if (role === 'news-editor') assert(!has('/admin/library') && !menu.includes('/admin/rating/recompute'), 'news-editor: лишнее в меню или кнопка рейтинга');
       if (role === 'content-manager') assert(has('/admin/library') && has('/admin/feedback'), 'content-manager: нет библиотеки/обращений в меню');
       const acc = await http('/admin/account', { jar });

@@ -10,7 +10,7 @@
   /* ДОКУМЕНТЫ ФЕДЕРАЦИИ (01.12.2026): категория — из списка, сканы-картинки принимаются,
      предел файла печатается и проверяется до отправки, у документа есть «Изменить». */
   %>
-  <div class="panel form-panel">
+  <div class="panel form-panel" id="add-doc">
     <h2>Добавить документ</h2>
     <form method="post" action="/admin/library/documents" class="stacked-form" enctype="multipart/form-data">
       <input type="hidden" name="_csrf" value="<%= csrfToken %>">
@@ -63,7 +63,7 @@
     </ul>
   </div>
 
-  <div class="panel form-panel">
+  <div class="panel form-panel" id="add-photo">
     <h2>Добавить фотографию</h2>
     <form method="post" action="/admin/library/gallery" class="stacked-form" enctype="multipart/form-data">
       <input type="hidden" name="_csrf" value="<%= csrfToken %>">
@@ -101,7 +101,7 @@
     </form>
   </div>
 
-  <div class="panel">
+  <div class="panel" id="hero">
     <h2>Фото баннера главной</h2>
     <p class="muted">Большое фото в шапке главной страницы (корт, матч; 4:3, около 1200×900). Служебные данные снимка снимаются.</p>
     <% if (heroUploadId) { %><p><img src="/site/hero?v=<%= heroUploadId %>" alt="" width="240" class="hero-preview"></p><% } %>

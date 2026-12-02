@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { requireRole, ROLES, ACTIVE_ROLES, rolesFor } from '../middleware/auth.mjs';
+import { requireRole, ROLES, ACTIVE_ROLES, rolesFor, ROLE_SECTIONS } from '../middleware/auth.mjs';
 import { parseMultipart } from '../lib/multipart.mjs';
 import { rowsFromXlsx, rowsFromCsv, protocolTextFromRows } from '../lib/xlsx.mjs';
 import { listGroups, setCell, writeGroupPlaces } from '../lib/groups.mjs';
@@ -42,6 +42,11 @@ import {
   lastSnapshots,
   lockState,
   statusLabel,
+  pendingChanges,
+  ratingTournaments,
+  withPlayerCards,
+  LIST_KEYS,
+  LIST_DISCIPLINE_RU,
 } from '../lib/rating-service.mjs';
 import { setDistributionConsent, consentState, eraseConsents } from '../lib/consent-journal.mjs';
 import {
@@ -152,6 +157,17 @@ export default function mountAdmin(app, { db, config, limitWrites }) {
       ['/admin/referee-applications', 'анкеты судей', res.locals.pendingRefereeCount],
       ['/admin/feedback', 'обращения', res.locals.pendingFeedbackCount],
     ].filter(([, , n]) => n > 0).map(([href, title, n]) => ({ href, title, n }));
+    // РЕЙТИНГ ЖДЁТ ПЕРЕСЧЁТА (02.12.2026): внесли результаты, а кнопку не нажали — видно с
+    // любой страницы админки тем, кому пересчёт доступен. Считается вхолостую, только на показ.
+    const role = req.session.user && req.session.user.role;
+    if (req.method === 'GET' && role && (ROLE_SECTIONS[role] || []).includes('rating')) {
+      try {
+        const n = new Set(pendingChanges(db).changes.map((c) => c.playerId)).size;
+        if (n > 0) res.locals.attention.push({ href: '/admin/rating', title: 'рейтинг ждёт пересчёта, изменится у игроков', n });
+      } catch {
+        // Битые данные покажет сам раздел «Рейтинг»; остальная админка работает.
+      }
+    }
     next();
   });
 
@@ -185,13 +201,6 @@ export default function mountAdmin(app, { db, config, limitWrites }) {
       devNoticeAdmin: { mode: devNoticeMode(db), shown: devNoticeOn(db, config), forced: config.devNotice },
       standings,
       statusText: standings ? statusLabel(standings.status) : null,
-      lock: lockState(db),
-      snapshots: lastSnapshots(db, 5).map((s) => ({
-        id: s.id,
-        computedAt: s.computedAt,
-        status: s.status,
-        players: snapshotSize(s.data),
-      })),
     });
   });
 
@@ -349,7 +358,7 @@ export default function mountAdmin(app, { db, config, limitWrites }) {
       try { summary = mergePlayers(db, keepId, dropId); } catch (err) { throw new ValidationError(err.message); }
       logAction(db, actorId(req), 'player.merge', keepId, { from: dropId, ...summary });
       const moved = Object.values(summary.moved).reduce((a, b) => a + b, 0);
-      flash(req, res, 'ok', `Карточка #${dropId} объединена с #${keepId}: перенесено записей ${moved}${summary.accountMoved ? ', кабинет переехал' : ''}${summary.consentsCopied ? `, согласий ${summary.consentsCopied}` : ''}. Пересчитайте рейтинг.`, '/admin/players');
+      flash(req, res, 'ok', `Карточка #${dropId} объединена с #${keepId}: перенесено записей ${moved}${summary.accountMoved ? ', кабинет переехал' : ''}${summary.consentsCopied ? `, согласий ${summary.consentsCopied}` : ''}. Нужен ли пересчёт рейтинга — видно в разделе «Рейтинг».`, '/admin/players');
     }),
   );
 
@@ -1535,6 +1544,44 @@ export default function mountAdmin(app, { db, config, limitWrites }) {
     }),
   );
 
+  // --- раздел «Рейтинг» (02.12.2026) ----------------------------------------
+  // Всё про рейтинг в одном месте: состояние, что изменит пересчёт, кнопка, турниры в
+  // зачёте, снимки, ссылки на разряды и методику. ФИО в таблицах — из карточек.
+  app.get('/admin/rating', requireRole(...DATA_ROLES), (req, res) => {
+    const standings = currentStandings(db);
+    let pending = null;
+    let pendingError = null;
+    try {
+      pending = pendingChanges(db);
+    } catch (err) {
+      pendingError = err.message;
+    }
+    const named = pending
+      ? withPlayerCards(db, pending.changes).map((c) => ({
+          ...c,
+          listLabel: `${RATING_GROUP_RU[c.key.split('.')[0]]} · ${LIST_DISCIPLINE_RU[c.key.split('.')[1]].toLowerCase()}`,
+        }))
+      : [];
+    res.render('admin/rating', {
+      title: 'Рейтинг — админка ФТСО',
+      standings,
+      statusText: standings ? statusLabel(standings.status) : null,
+      rowsTotal: standings ? LIST_KEYS.reduce((n, k) => n + standings.lists[k].length, 0) : 0,
+      pending,
+      pendingError,
+      changes: named,
+      changedPlayers: new Set(named.map((c) => c.playerId)).size,
+      tournaments: ratingTournaments(db, (pending && pending.asOf) || new Date().toISOString().slice(0, 10)),
+      lock: lockState(db),
+      snapshots: lastSnapshots(db, 24).map((s) => ({
+        id: s.id,
+        computedAt: s.computedAt,
+        asOf: s.data.asOf,
+        players: snapshotSize(s.data),
+      })),
+    });
+  });
+
   // --- пересчёт рейтинга --------------------------------------------------
   // Пересчёт ПО КНОПКЕ, не cron. Лок от двойного нажатия/параллельных вызовов.
   app.post(
@@ -1560,13 +1607,13 @@ export default function mountAdmin(app, { db, config, limitWrites }) {
           result.reason === 'too-soon'
             ? `Рейтинг только что пересчитан. Повторный пересчёт возможен через ${result.retryAfter} с — так два почти одинаковых снимка не обнулят колонку «Изменение».`
             : 'Пересчёт уже идёт — подождите.';
-        return flash(req, res, 'error', text, safeRefererPath(req, '/admin'));
+        return flash(req, res, 'error', text, safeRefererPath(req, '/admin/rating'));
       }
       logAction(db, actorId(req), 'rating.recompute', result.snapshotId, {
         players: result.players,
       });
       const warn = result.warnings.length ? ` Предупреждения: ${result.warnings.join('; ')}` : '';
-      flash(req, res, 'ok', `Рейтинг пересчитан: ${result.players} строк в шести списках.${warn}`, safeRefererPath(req, '/admin'));
+      flash(req, res, 'ok', `Рейтинг пересчитан: ${result.players} строк в шести списках.${warn}`, safeRefererPath(req, '/admin/rating'));
     }),
   );
 

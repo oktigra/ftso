@@ -1,0 +1,114 @@
+<%- include('../partials/head') %>
+<%- include('../partials/header') %>
+
+<main id="top" class="admin-shell">
+<div class="container stack">
+  <h1>Рейтинг</h1>
+  <%- include('_shell') %>
+  <%
+  /* РАЗДЕЛ «РЕЙТИНГ» (02.12.2026): всё про рейтинг в одном месте. ФИО, город и пол в
+     таблицах сайта берутся из карточки игрока сразу — пересчёт нужен только для мест и
+     очков, когда внесены или исправлены результаты турниров. */
+  %>
+
+  <div class="panel" id="state">
+    <h2>Рейтинг на сайте</h2>
+    <% if (standings) { %>
+      <p>Последний пересчёт: <strong><%= mskDateTime(standings.computedAt) %></strong> · дата актуальности на сайте: <strong><%= ruDate(standings.asOf) %></strong> · строк в шести списках: <%= rowsTotal %> · статус: <%= statusText %>.</p>
+    <% } else { %>
+      <p>Рейтинг ещё ни разу не рассчитан.</p>
+    <% } %>
+    <p class="muted">ФИО, город и пол игрока в рейтинге, на главной и в выгрузках берутся из его карточки: исправили карточку в разделе <a href="/admin/players">«Игроки»</a> или одобрили заявку — на сайте сразу новое, пересчитывать не нужно. Пересчёт меняет места и очки: нажимайте его, когда внесли или исправили результаты турниров.</p>
+  </div>
+
+  <div class="panel" id="pending">
+    <h2>Что изменит пересчёт</h2>
+    <% if (pendingError) { %>
+      <div class="flash flash--error">Расчёт не выполнен: <%= pendingError %></div>
+    <% } else if (!changes.length) { %>
+      <p><strong>Рейтинг на сайте актуален.</strong> Новых или исправленных результатов, которые изменили бы места или очки, нет — нажимать «Пересчитать» не нужно.</p>
+    <% } else { %>
+      <p><strong>Пересчёт изменит места или очки у игроков: <%= changedPlayers %></strong> (строк в списках: <%= changes.length %>). Так будет, если нажать «Пересчитать рейтинг» сейчас:</p>
+      <div class="table-scroll">
+        <table class="admin-table">
+          <thead><tr><th>Список</th><th>Игрок</th><th>Сейчас на сайте</th><th>После пересчёта</th></tr></thead>
+          <tbody>
+            <% changes.slice(0, 200).forEach(function (c) { %>
+              <tr>
+                <td><%= c.listLabel %></td>
+                <td><% if (c.anonymized) { %><%= c.playerName %><% } else { %><a href="/player/<%= c.playerId %>"><%= c.playerName %></a> <span class="muted">№<%= c.playerId %></span><% } %></td>
+                <td><%= c.before ? c.before.rank + ' место · ' + c.before.points + ' очк.' : 'нет в списке' %></td>
+                <td><%= c.after ? c.after.rank + ' место · ' + c.after.points + ' очк.' : 'уходит из списка' %></td>
+              </tr>
+            <% }); %>
+          </tbody>
+        </table>
+      </div>
+      <% if (changes.length > 200) { %><p class="muted">Показаны первые 200 строк из <%= changes.length %>.</p><% } %>
+    <% } %>
+    <form method="post" action="/admin/rating/recompute" class="inline-form">
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+      <button class="btn <%= changes.length ? 'btn--primary' : 'btn--secondary' %>" type="submit">Пересчитать рейтинг</button>
+      <% if (lock && lock.is_computing) { %>
+        <span class="muted">Идёт пересчёт с <%= mskDateTime(lock.started_at) %></span>
+      <% } else { %>
+        <span class="muted">Каждый пересчёт — новый снимок; колонка «Изменение» (▲ ▼) на сайте сравнивает два последних снимка.</span>
+      <% } %>
+    </form>
+  </div>
+
+  <div class="panel" id="tournaments">
+    <h2>Турниры в рейтинге</h2>
+    <p class="muted">Турниры с внесёнными результатами. В рейтинг идут опубликованные турниры, пока не прошло 52 недели с даты окончания. Категория задаёт размер всех сеток турнира и очки (<a href="/rating/metodika">как считается рейтинг</a>); категория и группа меняются в карточке турнира в разделе <a href="/admin/tournaments">«Турниры»</a>.</p>
+    <% if (!tournaments.length) { %>
+      <p>Результатов турниров пока нет.</p>
+    <% } else { %>
+      <div class="table-scroll">
+        <table class="admin-table">
+          <thead><tr><th>Турнир</th><th>Окончание</th><th>Категория</th><th>Группа</th><th>Результатов</th><th>В рейтинге</th></tr></thead>
+          <tbody>
+            <% tournaments.forEach(function (t) { %>
+              <tr>
+                <td><a href="/admin/tournaments/<%= t.id %>/results"><%= t.name %></a></td>
+                <td><%= ruDate(t.end_date) %></td>
+                <td><%= t.category %><%= t.drawSize ? ' (сетка ' + t.drawSize + ')' : '' %></td>
+                <td><%= t.groupRu %></td>
+                <td><%= t.results %></td>
+                <td><%= !t.is_published ? 'нет — черновик' : (t.inWindow ? 'да, до ' + ruDate(t.countsUntil) : 'нет — прошло 52 недели') %></td>
+              </tr>
+            <% }); %>
+          </tbody>
+        </table>
+      </div>
+    <% } %>
+  </div>
+
+  <div class="panel" id="links">
+    <h2>Связанное с рейтингом</h2>
+    <ul>
+      <li><a href="/admin/players/ranks">Спортивные разряды по приказу</a> — внести разряды списком ФИО (разряд виден в профиле игрока).</li>
+      <li><a href="/admin/players">Игроки</a> — карточки: ФИО, город, пол, дата рождения; объединение дублей.</li>
+      <li><a href="/admin/tournaments">Турниры</a> → «Результаты» у турнира — места, матчи, сетки, импорт протокола.</li>
+      <li><a href="/rating">Рейтинг на сайте</a> — как его видят посетители; там же выгрузка в Excel, PDF и CSV.</li>
+      <li><a href="/rating/metodika">Как считается рейтинг</a> — методика на сайте; PDF методики — в <a href="/documents">«Документах»</a>.</li>
+      <li><a href="/admin/guide#g-rating">Инструкция: раздел «Рейтинг»</a>.</li>
+    </ul>
+  </div>
+
+  <div class="panel" id="snapshots">
+    <h2>Снимки рейтинга</h2>
+    <p class="muted">Снимок — сохранённые места и очки на момент пересчёта (хранятся последние 24). По ним строятся «Изменение» и история мест игрока в профиле.</p>
+    <% if (!snapshots.length) { %>
+      <p>Снимков пока нет.</p>
+    <% } else { %>
+      <ul class="log-list">
+        <% snapshots.forEach(function (s) { %>
+          <li>№<%= s.id %> · пересчитан <%= mskDateTime(s.computedAt) %> · актуальность <%= ruDate(s.asOf) %> · строк: <%= s.players %></li>
+        <% }); %>
+      </ul>
+    <% } %>
+  </div>
+</div>
+</main>
+
+<%- include('../partials/footer') %>

@@ -177,6 +177,14 @@ export function createApp(config) {
     const m = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}:\d{2}))?/.exec(String(v || ''));
     return m ? `${m[3]}.${m[2]}.${m[1]}${m[4] ? ' ' + m[4] : ''}` : (v || '');
   };
+  // ВРЕМЯ ИЗ БАЗЫ (UTC, «2026-12-02 11:36:57») — по Москве для людей: «02.12.2026 14:36 МСК».
+  app.locals.mskDateTime = (v) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(String(v || ''));
+    if (!m) return v || '';
+    const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]));
+    const p = Object.fromEntries(new Intl.DateTimeFormat('ru-RU', { timeZone: 'Europe/Moscow', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(d).map((x) => [x.type, x.value]));
+    return `${p.day}.${p.month}.${p.year} ${p.hour}:${p.minute} МСК`;
+  };
   app.locals.dm = (d) => (d ? `${Number(d.slice(8, 10))} ${MONTHS_RU[Number(d.slice(5, 7)) - 1]}` : '');
 
   app.use(

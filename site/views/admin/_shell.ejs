@@ -8,6 +8,11 @@
   <a href="/admin/players"<%- currentPath === '/admin/players' ? ' aria-current="page"' : '' %>>Игроки</a>
   <a href="/admin/registrations"<%- currentPath.indexOf('/admin/registrations') === 0 ? ' aria-current="page"' : '' %>>Заявки<%- typeof pendingCount !== 'undefined' && pendingCount ? ` <span class="admin-badge" aria-label="новых: ${pendingCount}">${pendingCount}</span>` : '' %></a>
   <a href="/admin/tournaments"<%- currentPath === '/admin/tournaments' ? ' aria-current="page"' : '' %>>Турниры</a>
+  <% } %>
+  <% if (sections.includes('rating')) { %>
+  <a href="/admin/rating"<%- currentPath === '/admin/rating' ? ' aria-current="page"' : '' %>>Рейтинг</a>
+  <% } %>
+  <% if (sections.includes('players')) { %>
   <a href="/admin/tournament-requests"<%- currentPath.indexOf('/admin/tournament-requests') === 0 ? ' aria-current="page"' : '' %>>Заявки на турниры<%- typeof pendingTournamentCount !== 'undefined' && pendingTournamentCount ? ` <span class="admin-badge" aria-label="новых: ${pendingTournamentCount}">${pendingTournamentCount}</span>` : '' %></a>
   <% } %>
   <% if (sections.includes('news')) { %><a href="/admin/news"<%- currentPath.indexOf('/admin/news') === 0 ? ' aria-current="page"' : '' %>>Новости</a><% } %>
