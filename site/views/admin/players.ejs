@@ -109,7 +109,9 @@
                   <% sportRanks.forEach(function (r) { %><option value="<%= r.id %>"<%= p.sport_rank === r.id ? ' selected' : '' %>><%= r.label %></option><% }); %>
                 </select>
                 <details class="rank-details"><summary class="muted">приказ, срок</summary>
-                  <input form="edit-player-<%= p.id %>" name="sport_rank_order" value="<%= p.sport_rank_order || '' %>" maxlength="200" placeholder="приказ, напр. от 31.08.2026 № 530-п" aria-label="Приказ">
+                  <%# Приказ — textarea (02.12.2026): «приказ Минспорта Смоленской области от … № …» в узкой
+                      колонке однострочным полем был виден наполовину. Переносы сервер склеивает в пробел. %>
+                  <textarea form="edit-player-<%= p.id %>" name="sport_rank_order" rows="3" maxlength="200" placeholder="приказ, напр. от 31.08.2026 № 530-п" aria-label="Приказ"><%= p.sport_rank_order || '' %></textarea>
                   <label class="muted">дата приказа <input form="edit-player-<%= p.id %>" name="sport_rank_date" type="date" value="<%= p.sport_rank_date || '' %>"></label>
                   <label class="muted">действует до <input form="edit-player-<%= p.id %>" name="sport_rank_until" type="date" value="<%= p.sport_rank_until || '' %>"></label>
                 </details>
@@ -168,8 +170,9 @@
                       </div>
                       <div class="field">
                         <label for="g-basis-<%= p.id %>">Документ, подтверждающий полномочия</label>
-                        <input id="g-basis-<%= p.id %>" name="guardian_basis" maxlength="200" required
-                               placeholder="свидетельство о рождении, решение суда, акт опеки">
+                        <%# textarea (02.12.2026): в узкой колонке подсказка однострочного поля была видна на треть. %>
+                        <textarea id="g-basis-<%= p.id %>" name="guardian_basis" maxlength="200" rows="3" required
+                               placeholder="свидетельство о рождении, решение суда, акт опеки"></textarea>
                       </div>
                       <div class="field">
                         <label for="g-date-<%= p.id %>">Дата документа</label>

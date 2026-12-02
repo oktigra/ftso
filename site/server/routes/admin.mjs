@@ -442,7 +442,7 @@ export default function mountAdmin(app, { db, config, limitWrites }) {
       // Чем подтверждены полномочия и какой датой. Формулировки свои: «основание
       // публикации» здесь читалось бы не о том.
       const proof = {
-        basis: str(req.body.guardian_basis, 'Документ, подтверждающий полномочия', { max: 200 }),
+        basis: str(String(req.body.guardian_basis || '').replace(/\s+/g, ' '), 'Документ, подтверждающий полномочия', { max: 200 }), // поле многострочное, хранится одной строкой
         documentDate: isoDate(req.body.guardian_document_date, 'Дата документа'),
       };
       const previous = activeGuardianFor(db, id);

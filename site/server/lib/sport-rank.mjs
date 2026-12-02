@@ -42,6 +42,6 @@ export function sportRankInput(body) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) throw new Error(`${name}: нужна дата`);
     return s;
   };
-  const order = String(body.sport_rank_order || '').trim().slice(0, 200) || null;
+  const order = String(body.sport_rank_order || '').replace(/\s+/g, ' ').trim().slice(0, 200) || null; // одна строка: в «Игроках» поле многострочное
   return { sport_rank: id, sport_rank_order: order, sport_rank_date: date(body.sport_rank_date, 'Дата приказа'), sport_rank_until: date(body.sport_rank_until, 'Действует до') };
 }
