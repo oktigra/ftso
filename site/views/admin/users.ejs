@@ -10,7 +10,7 @@
   <h1>Пользователи</h1>
   <%- include('_shell') %>
 
-  <div class="panel">
+  <div class="panel" id="create-user">
     <h2>Создать пользователя</h2>
     <form method="post" action="/admin/users" class="inline-form">
       <input type="hidden" name="_csrf" value="<%= csrfToken %>">
@@ -68,7 +68,7 @@
     </div>
   </div>
 
-  <div class="panel">
+  <div class="panel" id="log">
     <h2>Журнал действий (последние <%= log.length %>)</h2>
     <ul class="log-list">
       <% log.forEach(function (row) { %>

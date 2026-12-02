@@ -6,7 +6,7 @@
   <h1>Игроки</h1>
   <%- include('_shell') %>
 
-  <div class="panel">
+  <div class="panel" id="add-player">
     <h2>Добавить игрока</h2>
     <p class="muted"><a class="link-more" href="/admin/players/ranks">Внести спортивные разряды по приказу списком →</a></p>
     <form method="post" action="/admin/players" class="inline-form">
@@ -43,7 +43,7 @@
     </p>
   </div>
 
-  <div class="panel">
+  <div class="panel" id="list">
     <h2>Список (<%= players.length %><%= q ? ' из ' + total : '' %>)</h2>
     <%
     /* ПОИСК ИГРОКА (просьба владельца 21.09.2026): фамилия, город, РНИ или #id. С JS строки

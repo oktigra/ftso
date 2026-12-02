@@ -6,6 +6,7 @@
 //
 // keep — карточка, которая остаётся; drop — дубль, который после переноса удаляется.
 import { eraseConsents, withConsentErasure } from './consent-journal.mjs';
+import { remapSnapshotPlayer } from './rating-service.mjs';
 
 const LINK_COLUMNS = [
   // [таблица, колонка, уникальность, по которой возможен конфликт с keep]
@@ -50,7 +51,7 @@ export function mergePreview(db, keepId, dropId) {
 export function mergePlayers(db, keepId, dropId) {
   const p = mergePreview(db, keepId, dropId);
   if (p.accountDrop && p.accountKeep) throw new Error(`У обеих карточек есть кабинет (#${keepId} и #${dropId}) — сначала удалите лишний кабинет, потом объединяйте`);
-  const summary = { moved: {}, skippedDuplicates: {}, consentsCopied: 0, accountMoved: false, photoMoved: false };
+  const summary = { moved: {}, skippedDuplicates: {}, consentsCopied: 0, accountMoved: false, photoMoved: false, snapshotsRemapped: 0 };
   const run = db.transaction(() => {
     for (const [table, col, uniq] of LINK_COLUMNS) {
       let skipped = 0;
@@ -94,6 +95,8 @@ export function mergePlayers(db, keepId, dropId) {
         summary.photoMoved = true;
       }
     }
+    // Снимки рейтинга: строки дубля — на оставшуюся карточку (имя на сайте — уже из неё).
+    summary.snapshotsRemapped = remapSnapshotPlayer(db, dropId, keepId);
     // Дубль — прочь, штатным путём удаления игрока (ворота журнала согласий открыты явно).
     eraseConsents(db, dropId);
     withConsentErasure(db, () => db.prepare('DELETE FROM players WHERE id = ?').run(dropId));

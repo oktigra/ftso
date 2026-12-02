@@ -7,7 +7,7 @@
   <%- include('_shell') %>
 
   <div class="admin-grid">
-  <div class="panel">
+  <div class="panel" id="dev-notice">
     <h2>Плашка «идёт наполнение» на сайте</h2>
     <p class="muted">Сейчас на сайте: <strong><%= devNoticeAdmin.shown ? 'показывается' : 'снята' %></strong><%= devNoticeAdmin.forced ? ' (принудительно через DEV_NOTICE в .env — снять можно только там)' : '' %>.
       Плашка висит, пока её не снимут здесь: сама она не исчезает ни от наполнения, ни от результатов. В админке не показывается.</p>
@@ -33,32 +33,12 @@
   <div class="panel">
     <h2>Рейтинг</h2>
     <% if (standings) { %>
-      <p class="muted">Последний снимок #<%= standings.snapshotId %> от <%= standings.computedAt %> UTC · статус: <%= statusText %> · игроков: <%= standings.players.length %>.
-      <% if (!standings.hasPrevious) { %>Предыдущего снимка нет — «Изменение» пока «—».<% } %></p>
+      <p class="muted">Последний пересчёт: <%= mskDateTime(standings.computedAt) %> · актуальность на сайте: <%= ruDate(standings.asOf) %> · статус: <%= statusText %>.</p>
     <% } else { %>
       <p class="muted">Рейтинг ещё ни разу не рассчитан.</p>
     <% } %>
-    <%
-    /* Пересчёт ПО КНОПКЕ, не cron. Лок защищает от двойного нажатия;
-       протухший лок (пересчёт упал) сбрасывается автоматически. */
-    %>
     <% if (sections.includes('rating')) { %>
-    <form method="post" action="/admin/rating/recompute" class="inline-form">
-      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
-      <button class="btn btn--primary" type="submit">Пересчитать рейтинг</button>
-      <% if (lock && lock.is_computing) { %>
-        <span class="muted">Идёт пересчёт с <%= lock.started_at %> UTC</span>
-      <% } %>
-    </form>
-    <% } %>
-
-    <% if (snapshots.length) { %>
-      <h3>Последние снимки</h3>
-      <ul class="log-list">
-        <% snapshots.forEach(function (s) { %>
-          <li>#<%= s.id %> · <%= s.computedAt %> UTC · <code><%= s.status %></code> · игроков: <%= s.players %></li>
-        <% }); %>
-      </ul>
+      <p><a class="btn btn--secondary btn--small" href="/admin/rating">Открыть раздел «Рейтинг»</a> <span class="muted">пересчёт, что он изменит, турниры в зачёте, снимки, разряды</span></p>
     <% } %>
   </div>
 

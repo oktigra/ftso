@@ -321,7 +321,7 @@
       </div>
       <p class="muted"><%= bulk.ok ? 'Все строки сверены — можно сохранять.' : 'Исправьте строки с пометками и нажмите «Проверить» ещё раз.' %></p>
     <% } %>
-    <p class="muted">Внесли все результаты турнира — пересчитайте рейтинг, чтобы они попали в таблицу на сайте:</p>
+    <p class="muted">Внесли все результаты турнира — пересчитайте рейтинг, чтобы они попали в таблицу на сайте. Что изменится у игроков, видно заранее в разделе <a href="/admin/rating">«Рейтинг»</a>.</p>
     <form method="post" action="/admin/rating/recompute" class="inline-form">
       <input type="hidden" name="_csrf" value="<%= csrfToken %>">
       <button class="btn btn--secondary btn--small" type="submit">Пересчитать рейтинг</button>
