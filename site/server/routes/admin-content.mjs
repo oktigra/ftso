@@ -16,7 +16,7 @@ import { postInBackground, postToMax, maxWhoAmI, maxFindChats, maxEnabled } from
 import { applyStarterDocuments, applyStarterNews, applyStarterPartners, STARTER_DOCUMENTS, STARTER_NEWS, STARTER_PARTNERS } from '../lib/starter-content.mjs';
 import { allPartners } from '../lib/partners.mjs';
 import { DIRECTORY_SEED, applyDirectorySeed } from '../lib/directory-seed.mjs';
-import { storeUpload, deleteUpload, uploadById, sendUpload, UPLOAD_PROFILES } from '../lib/uploads.mjs';
+import { storeUpload, deleteUpload, uploadById, sendUpload, sendThumbnail, validateUpload, UPLOAD_PROFILES } from '../lib/uploads.mjs';
 import {
   DIRECTORIES,
   directoryByKey,
@@ -30,7 +30,7 @@ import {
   newsInput,
   allNews,
   newsById,
-  newsAttachments,
+  newsMaterials,
   NEWS_CATEGORIES,
   siteAsset,
   documentInput,
@@ -50,6 +50,15 @@ const NEWS_ROLES = rolesFor('news');
 const flash = (req, res, kind, text, back) => {
   req.session.flash = { kind, text };
   req.session.save(() => res.redirect(back));
+};
+
+/**
+ * Итог действия с новостью (02.12.2026): страница возвращается к карточке этой новости, а не
+ * в начало списка, и сообщение показывается в самой карточке — наверху его бы не было видно.
+ */
+const flashNews = (req, res, id, text) => {
+  req.session.flash = { kind: 'ok', text, newsId: Number(id) };
+  req.session.save(() => res.redirect(`/admin/news#news-${Number(id)}`));
 };
 
 export default function mountAdminContent(app, { db, config, limitWrites }) {
@@ -91,7 +100,7 @@ export default function mountAdminContent(app, { db, config, limitWrites }) {
     res.render('admin/news', {
       title: 'Новости — админка ФТСО',
       categories: NEWS_CATEGORIES,
-      news: allNews(db).map((n) => ({ ...n, attachments: newsAttachments(db, n.id) })),
+      news: allNews(db).map((n) => ({ ...n, ...newsMaterials(db, n.id) })),
     });
   });
 
@@ -121,7 +130,7 @@ export default function mountAdminContent(app, { db, config, limitWrites }) {
         title: data.title,
         is_published: data.is_published,
       });
-      flash(req, res, 'ok', 'Новость добавлена.', '/admin/news');
+      flashNews(req, res, info.lastInsertRowid, 'Новость добавлена. Здесь же, в её карточке, можно прикрепить фото и документы.');
     }),
   );
 
@@ -143,7 +152,7 @@ export default function mountAdminContent(app, { db, config, limitWrites }) {
       if (!info.changes) throw new ValidationError('Новость не найдена');
       logAction(db, req.session.user.id, 'news.update', id, { is_published: data.is_published });
       if (data.is_published && !wasPublished) postInBackground(db, config, req.session.user.id, 'news.publish', { text: `📰 **${data.title}**${data.summary ? '\n' + data.summary : ''}`, url: `${req.protocol}://${req.get('host')}/news/${id}`, button: 'Читать на сайте' });
-      flash(req, res, 'ok', 'Новость обновлена.', '/admin/news');
+      flashNews(req, res, id, 'Новость обновлена.');
     }),
   );
 
@@ -156,13 +165,13 @@ export default function mountAdminContent(app, { db, config, limitWrites }) {
       const id = intAtLeast(req.params.id, 'id');
       const row = newsById(db, id);
       if (!row) throw new ValidationError('Новость не найдена');
-      const { upload } = await oneFile(req, { profile: 'gallery', field: 'cover' });
+      const { upload } = await oneFile(req, { profile: 'news-photo', field: 'cover' });
       db.transaction(() => {
         db.prepare('UPDATE news SET cover_upload_id = ?, updated_at = datetime(\'now\') WHERE id = ?').run(upload.id, id);
         if (row.cover_upload_id) deleteUpload(db, row.cover_upload_id, config.upload.dir);
       })();
       logAction(db, req.session.user.id, 'news.cover', id, { upload: upload.id });
-      flash(req, res, 'ok', 'Обложка сохранена.', '/admin/news');
+      flashNews(req, res, id, 'Обложка сохранена.');
     }),
   );
 
@@ -179,11 +188,65 @@ export default function mountAdminContent(app, { db, config, limitWrites }) {
         deleteUpload(db, row.cover_upload_id, config.upload.dir);
       })();
       logAction(db, req.session.user.id, 'news.cover.delete', id, null);
-      flash(req, res, 'ok', 'Обложка снята.', '/admin/news');
+      flashNews(req, res, id, 'Обложка снята.');
     }),
   );
 
-  // ВЛОЖЕНИЯ (ТЗ 4.2): документ или изображение файлом, либо ссылка.
+  // ФОТО К НОВОСТИ (02.12.2026): несколько снимков за раз, показываются галереей миниатюр.
+  // Сначала проверяются ВСЕ выбранные файлы и только потом что-то пишется: один негодный
+  // снимок в пачке не должен оставить половину загруженной.
+  const NEWS_PHOTOS_PER_UPLOAD = 40;
+  app.post(
+    '/admin/news/:id/photos',
+    requireRole(...NEWS_ROLES),
+    limitWrites,
+    guard(async (req, res) => {
+      const id = intAtLeast(req.params.id, 'id');
+      if (!newsById(db, id)) throw new ValidationError('Новость не найдена');
+      const { files } = await parseMultipart(req, {
+        maxFiles: NEWS_PHOTOS_PER_UPLOAD,
+        maxFileBytes: UPLOAD_PROFILES['news-photo'].maxBytes,
+      });
+      const photos = files.filter((f) => f.field === 'photos');
+      if (!photos.length) throw new ValidationError('Фото не выбраны.');
+      for (const f of photos) {
+        try {
+          validateUpload({ buffer: f.buffer, filename: f.filename, profile: 'news-photo' });
+        } catch (err) {
+          if (err instanceof ValidationError) throw new ValidationError(`«${f.filename}»: ${err.message} Ни одно фото не загружено.`);
+          throw err;
+        }
+      }
+      const stored = [];
+      try {
+        for (const f of photos) {
+          stored.push(await storeUpload(db, { buffer: f.buffer, filename: f.filename, profile: 'news-photo', dir: config.upload.dir, uploadedBy: req.session.user.id }));
+        }
+        const add = db.prepare('INSERT INTO news_attachments (news_id, upload_id, url, title) VALUES (?, ?, NULL, ?)');
+        db.transaction(() => { for (const u of stored) add.run(id, u.id, u.original_name); })();
+      } catch (err) {
+        // Снимок, который проверку прошёл, а перекодироваться не смог (битый файл), —
+        // откатываем уже записанные, чтобы не остались файлы без новости.
+        for (const u of stored) if (!db.prepare('SELECT 1 FROM news_attachments WHERE upload_id = ?').get(u.id)) deleteUpload(db, u.id, config.upload.dir);
+        if (err instanceof ValidationError) throw err;
+        throw new ValidationError('Не удалось обработать одно из фото (файл повреждён?). Ни одно фото не загружено.');
+      }
+      logAction(db, req.session.user.id, 'news.photos.add', id, { uploads: stored.map((u) => u.id) });
+      flashNews(req, res, id, stored.length === 1 ? 'Фото прикреплено.' : `Прикреплено фото: ${stored.length}.`);
+    }),
+  );
+
+  // Миниатюра фото в админке — видна и у черновика (публичная — только у опубликованной).
+  app.get('/admin/news/:id/photos/:aid/thumb', requireRole(...NEWS_ROLES), async (req, res, next) => {
+    if (!/^\d+$/.test(req.params.id) || !/^\d+$/.test(req.params.aid)) return next();
+    const a = db.prepare('SELECT upload_id FROM news_attachments WHERE id = ? AND news_id = ?').get(Number(req.params.aid), Number(req.params.id));
+    const upload = a && a.upload_id ? uploadById(db, a.upload_id) : null;
+    try {
+      if (!upload || !(await sendThumbnail(req, res, upload, config.upload.dir))) return next();
+    } catch (err) { next(err); }
+  });
+
+  // ДОКУМЕНТЫ И ССЫЛКИ К НОВОСТИ (ТЗ 4.2; с 02.12.2026 — без фото: фото идут в галерею).
   app.post(
     '/admin/news/:id/attachments',
     requireRole(...NEWS_ROLES),
@@ -193,7 +256,8 @@ export default function mountAdminContent(app, { db, config, limitWrites }) {
       if (!newsById(db, id)) throw new ValidationError('Новость не найдена');
       let fields; let upload = null;
       if (/^multipart\/form-data/i.test(req.headers['content-type'] || '')) {
-        ({ fields, upload } = await oneFile(req, { profile: 'tournament-doc', field: 'file', required: false }));
+        // Профиль news-doc: PDF и Office; картинку не берёт и подсказывает «Прикрепить фото».
+        ({ fields, upload } = await oneFile(req, { profile: 'news-doc', field: 'file', required: false }));
       } else {
         fields = req.body;
       }
@@ -201,12 +265,13 @@ export default function mountAdminContent(app, { db, config, limitWrites }) {
       if (url && !/^https?:\/\//i.test(url)) throw new ValidationError('Ссылка должна начинаться с http:// или https://');
       if (!upload && !url) throw new ValidationError('Выберите файл или укажите ссылку');
       if (upload && url) throw new ValidationError('Либо файл, либо ссылка — не оба сразу');
-      const title = str(fields.title, 'Название', { max: 160, required: false }) || (upload ? upload.original_name : url);
+      // Пустое название — имя файла без расширения («Протокол собрания», а не «Протокол собрания.docx»).
+      const title = str(fields.title, 'Название', { max: 160, required: false }) || (upload ? upload.original_name.replace(/\.[a-z0-9]{2,5}$/i, '') || upload.original_name : url);
       const info = db
         .prepare('INSERT INTO news_attachments (news_id, upload_id, url, title) VALUES (?, ?, ?, ?)')
         .run(id, upload ? upload.id : null, upload ? null : url, title);
       logAction(db, req.session.user.id, 'news.attachment.add', id, { attachment: Number(info.lastInsertRowid), kind: upload ? 'file' : 'link' });
-      flash(req, res, 'ok', upload ? 'Файл прикреплён.' : 'Ссылка добавлена.', '/admin/news');
+      flashNews(req, res, id, upload ? 'Документ прикреплён.' : 'Ссылка добавлена.');
     }),
   );
 
@@ -224,7 +289,7 @@ export default function mountAdminContent(app, { db, config, limitWrites }) {
         if (a.upload_id) deleteUpload(db, a.upload_id, config.upload.dir);
       })();
       logAction(db, req.session.user.id, 'news.attachment.delete', id, { attachment: aid });
-      flash(req, res, 'ok', 'Вложение удалено.', '/admin/news');
+      flashNews(req, res, id, 'Вложение удалено.');
     }),
   );
 

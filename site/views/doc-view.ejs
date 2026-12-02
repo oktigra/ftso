@@ -1,0 +1,26 @@
+<%- include('partials/head') %>
+<%- include('partials/header') %>
+<main id="top">
+<section class="page-head">
+  <div class="container">
+    <span class="eyebrow">Документ к новости</span>
+    <h1><%= docTitle %></h1>
+    <p class="muted"><a href="/news/<%= item.id %>"><%= item.title %></a></p>
+    <p class="inline-form">
+      <a class="btn btn--primary btn--small" href="/files/<%= upload.id %>" download>Скачать (Word, <%= Math.max(1, Math.round(upload.size_bytes / 1024)) %> КБ)</a>
+      <a class="btn btn--secondary btn--small" href="/news/<%= item.id %>">← К новости</a>
+    </p>
+  </div>
+</section>
+<section class="section-pad section-pad--tight">
+  <div class="container">
+    <%
+    /* Текст документа Word, переведённый в HTML (lib/doc-view.mjs): ссылки и картинки уже
+       почищены. Оформление (шрифты, выравнивание, поля) — упрощённое, точный вид — в «Скачать». */
+    %>
+    <div class="panel legal-body doc-view"><%- html %></div>
+    <p class="muted">На экране показан текст документа, оформление упрощено. Точный вид — в скачанном файле.</p>
+  </div>
+</section>
+</main>
+<%- include('partials/footer') %>

@@ -1,0 +1,18 @@
+<%
+/* ПРОСМОТР ФОТО НА ВЕСЬ ЭКРАН (ТЗ 4.8; общий для галереи и фото новости): <dialog> в app.js,
+   листание ←/→ и кнопками, Esc/крестик/клик по фону — закрыть. «Скачать» видна, если у снимка
+   есть data-download. Без JS ссылка открывает сам снимок — это тоже полный экран. */
+%>
+<dialog class="lightbox" data-lightbox aria-label="Просмотр фотографии">
+  <button class="lightbox__close" type="button" data-lightbox-close aria-label="Закрыть">×</button>
+  <button class="lightbox__nav lightbox__nav--prev" type="button" data-lightbox-prev aria-label="Предыдущая">‹</button>
+  <figure class="lightbox__figure">
+    <img class="lightbox__img" src="" alt="">
+    <figcaption class="lightbox__caption">
+      <span class="lightbox__count" data-lightbox-count></span>
+      <span data-lightbox-caption></span>
+      <a class="lightbox__download" href="" download hidden data-lightbox-download>Скачать</a>
+    </figcaption>
+  </figure>
+  <button class="lightbox__nav lightbox__nav--next" type="button" data-lightbox-next aria-label="Следующая">›</button>
+</dialog>

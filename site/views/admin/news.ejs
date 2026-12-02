@@ -16,7 +16,8 @@
       <input type="hidden" name="_csrf" value="<%= csrfToken %>">
       <div class="field"><label for="n-title">Заголовок</label><input id="n-title" name="title" maxlength="200" required></div>
       <div class="field"><label for="n-summary">Короткое описание</label><input id="n-summary" name="summary" maxlength="500"></div>
-      <div class="field"><label for="n-body">Текст</label><textarea id="n-body" name="body" rows="6" maxlength="20000" required></textarea></div>
+      <div class="field"><label for="n-body">Текст</label><textarea id="n-body" name="body" rows="20" maxlength="20000" required data-autogrow aria-describedby="n-body-hint"></textarea>
+        <span class="field-hint" id="n-body-hint">Как набрано здесь, так и будет на сайте: абзацы, пустые строки, пробелы и значки (•, ✓, —) сохраняются. Поле растёт вместе с текстом.</span></div>
       <div class="field"><label for="n-date">Дата публикации</label><input id="n-date" name="published_at" type="date"></div>
       <div class="field"><label for="n-author">Автор</label><input id="n-author" name="author" maxlength="120" placeholder="пусто — Федерация"></div>
       <div class="field"><label for="n-cat">Категория</label>
@@ -36,7 +37,8 @@
     <h2>Список (<%= news.length %>)</h2>
     <% if (!news.length) { %><p class="muted">Новостей пока нет.</p><% } %>
     <% news.forEach(function (n) { %>
-      <div class="reg-item">
+      <div class="reg-item" id="news-<%= n.id %>">
+        <% if (typeof flash !== 'undefined' && flash && flash.newsId === n.id) { %><div class="flash flash--<%= flash.kind %>" role="status"><%= flash.text %></div><% } %>
         <form method="post" action="/admin/news/<%= n.id %>/update" class="stacked-form">
           <input type="hidden" name="_csrf" value="<%= csrfToken %>">
           <div class="field"><label for="t-<%= n.id %>">Заголовок</label>
@@ -44,7 +46,7 @@
           <div class="field"><label for="s-<%= n.id %>">Короткое описание</label>
             <input id="s-<%= n.id %>" name="summary" maxlength="500" value="<%= n.summary || '' %>"></div>
           <div class="field"><label for="b-<%= n.id %>">Текст</label>
-            <textarea id="b-<%= n.id %>" name="body" rows="4" maxlength="20000" required><%= n.body %></textarea></div>
+            <textarea id="b-<%= n.id %>" name="body" rows="12" maxlength="20000" required data-autogrow><%= n.body %></textarea></div>
           <div class="field"><label for="d-<%= n.id %>">Дата публикации</label>
             <input id="d-<%= n.id %>" name="published_at" type="date" value="<%= n.published_at || '' %>"></div>
           <div class="field"><label for="a-<%= n.id %>">Автор</label>
@@ -72,8 +74,8 @@
         <div class="news-extras">
           <form method="post" action="/admin/news/<%= n.id %>/cover" class="inline-form" enctype="multipart/form-data">
             <input type="hidden" name="_csrf" value="<%= csrfToken %>">
-            <div class="field"><label for="cover-<%= n.id %>">Обложка<%= n.cover_upload_id ? ' (есть)' : '' %>, до <%= uploadLimits.gallery %> МБ</label>
-              <input id="cover-<%= n.id %>" type="file" name="cover" accept="image/*" data-max-file-mb="<%= uploadLimits.gallery %>" data-max-mb="<%= uploadLimits.total %>"></div>
+            <div class="field"><label for="cover-<%= n.id %>">Обложка<%= n.cover_upload_id ? ' (есть)' : '' %>, до <%= uploadLimits['news-photo'] %> МБ</label>
+              <input id="cover-<%= n.id %>" type="file" name="cover" accept="image/*" data-max-file-mb="<%= uploadLimits['news-photo'] %>" data-max-mb="<%= uploadLimits.total %>"></div>
             <button class="btn btn--secondary btn--small" type="submit">Загрузить обложку</button>
           </form>
           <% if (n.cover_upload_id) { %>
@@ -82,29 +84,61 @@
               <button class="btn btn--danger btn--small" type="submit" data-confirm="Снять обложку?">Снять обложку</button>
             </form>
           <% } %>
-          <form method="post" action="/admin/news/<%= n.id %>/attachments" class="inline-form" enctype="multipart/form-data">
-            <input type="hidden" name="_csrf" value="<%= csrfToken %>">
-            <div class="field"><label for="af-<%= n.id %>">Файл (документ или изображение, до <%= uploadLimits['tournament-doc'] %> МБ)</label><input id="af-<%= n.id %>" type="file" name="file" data-max-file-mb="<%= uploadLimits['tournament-doc'] %>" data-max-mb="<%= uploadLimits.total %>"></div>
-            <div class="field"><label for="aft-<%= n.id %>">Название</label><input id="aft-<%= n.id %>" name="title" maxlength="160" placeholder="как показать"></div>
-            <button class="btn btn--secondary btn--small" type="submit">Прикрепить файл</button>
-          </form>
-          <form method="post" action="/admin/news/<%= n.id %>/attachments" class="inline-form">
-            <input type="hidden" name="_csrf" value="<%= csrfToken %>">
-            <div class="field"><label for="al-<%= n.id %>">Ссылка</label><input id="al-<%= n.id %>" name="url" maxlength="500" placeholder="https://…"></div>
-            <div class="field"><label for="alt-<%= n.id %>">Название</label><input id="alt-<%= n.id %>" name="title" maxlength="160"></div>
-            <button class="btn btn--secondary btn--small" type="submit">Добавить ссылку</button>
-          </form>
-          <% if (n.attachments && n.attachments.length) { %>
-            <ul class="news-attachments">
-              <% n.attachments.forEach(function (a) { %>
-                <li><%= a.title %> <span class="muted"><%= a.url ? a.url : a.original_name %></span>
-                  <form method="post" action="/admin/news/<%= n.id %>/attachments/<%= a.id %>/delete" class="inline-form">
-                    <input type="hidden" name="_csrf" value="<%= csrfToken %>">
-                    <button class="btn btn--danger btn--small" type="submit" data-confirm="Удалить вложение «<%= a.title %>»?">Удалить</button>
-                  </form></li>
-              <% }); %>
-            </ul>
-          <% } %>
+          <%
+          /* ФОТО И ДОКУМЕНТЫ — раздельно (02.12.2026). Фото на сайте — галерея миниатюр с просмотром
+             на весь экран и кнопкой «Скачать»; документы — списком с «Открыть» (PDF, Word) и «Скачать». */
+          %>
+          <section class="news-materials" aria-labelledby="ph-h-<%= n.id %>">
+            <h3 id="ph-h-<%= n.id %>">Фото<%= n.photos.length ? ' (' + n.photos.length + ')' : '' %></h3>
+            <% if (n.photos.length) { %>
+              <ul class="admin-photos">
+                <% n.photos.forEach(function (p) { %>
+                  <li>
+                    <img src="/admin/news/<%= n.id %>/photos/<%= p.id %>/thumb" alt="<%= p.original_name %>" loading="lazy" title="<%= p.original_name %>">
+                    <form method="post" action="/admin/news/<%= n.id %>/attachments/<%= p.id %>/delete">
+                      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+                      <button class="btn btn--danger btn--small" type="submit" data-confirm="Удалить это фото из новости?">Удалить</button>
+                    </form>
+                  </li>
+                <% }); %>
+              </ul>
+            <% } %>
+            <form method="post" action="/admin/news/<%= n.id %>/photos" class="inline-form" enctype="multipart/form-data">
+              <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+              <div class="field"><label for="ph-<%= n.id %>">Фото (можно выбрать сразу несколько; JPEG, PNG, WebP, до <%= uploadLimits['news-photo'] %> МБ каждое, до <%= uploadLimits.total %> МБ за раз)</label>
+                <input id="ph-<%= n.id %>" type="file" name="photos" accept="image/jpeg,image/png,image/webp,image/gif" multiple required data-max-file-mb="<%= uploadLimits['news-photo'] %>" data-max-mb="<%= uploadLimits.total %>"></div>
+              <button class="btn btn--secondary btn--small" type="submit">Прикрепить фото</button>
+              <p class="field-error" data-size-warning hidden></p>
+            </form>
+          </section>
+
+          <section class="news-materials" aria-labelledby="doc-h-<%= n.id %>">
+            <h3 id="doc-h-<%= n.id %>">Документы<%= n.documents.length ? ' (' + n.documents.length + ')' : '' %></h3>
+            <% if (n.documents.length) { %>
+              <ul class="news-attachments">
+                <% n.documents.forEach(function (a) { %>
+                  <li><%= a.title %> <span class="muted"><%= a.url ? a.url : a.original_name + (a.view ? ' · на сайте: «Открыть» и «Скачать»' : ' · на сайте: только «Скачать»') %></span>
+                    <form method="post" action="/admin/news/<%= n.id %>/attachments/<%= a.id %>/delete" class="inline-form">
+                      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+                      <button class="btn btn--danger btn--small" type="submit" data-confirm="Удалить вложение «<%= a.title %>»?">Удалить</button>
+                    </form></li>
+                <% }); %>
+              </ul>
+            <% } %>
+            <form method="post" action="/admin/news/<%= n.id %>/attachments" class="inline-form" enctype="multipart/form-data">
+              <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+              <div class="field"><label for="af-<%= n.id %>">Документ (PDF, Word, Excel, PowerPoint, до <%= uploadLimits['news-doc'] %> МБ)</label><input id="af-<%= n.id %>" type="file" name="file" required accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,application/pdf" data-max-file-mb="<%= uploadLimits['news-doc'] %>" data-max-mb="<%= uploadLimits.total %>"></div>
+              <div class="field"><label for="aft-<%= n.id %>">Название</label><input id="aft-<%= n.id %>" name="title" maxlength="160" placeholder="пусто — имя файла"></div>
+              <button class="btn btn--secondary btn--small" type="submit">Прикрепить документ</button>
+              <p class="field-error" data-size-warning hidden></p>
+            </form>
+            <form method="post" action="/admin/news/<%= n.id %>/attachments" class="inline-form">
+              <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+              <div class="field"><label for="al-<%= n.id %>">Ссылка</label><input id="al-<%= n.id %>" name="url" type="url" maxlength="500" required placeholder="https://…"></div>
+              <div class="field"><label for="alt-<%= n.id %>">Название</label><input id="alt-<%= n.id %>" name="title" maxlength="160"></div>
+              <button class="btn btn--secondary btn--small" type="submit">Добавить ссылку</button>
+            </form>
+          </section>
         </div>
       </div>
     <% }); %>

@@ -69,14 +69,23 @@
     var items = Array.prototype.slice.call(document.querySelectorAll('[data-gallery-item]'));
     if (!box || !items.length || typeof box.showModal !== 'function') return;
     var img = box.querySelector('.lightbox__img');
-    var cap = box.querySelector('.lightbox__caption');
+    var cap = box.querySelector('[data-lightbox-caption]');
+    var count = box.querySelector('[data-lightbox-count]');
+    var download = box.querySelector('[data-lightbox-download]');
     var cur = 0;
     function show(i) {
       cur = (i + items.length) % items.length;
       var a = items[cur];
+      var thumb = a.querySelector('img');
       img.src = a.getAttribute('href');
-      img.alt = a.getAttribute('data-caption') || '';
+      img.alt = a.getAttribute('data-caption') || (thumb ? thumb.alt : '');
       cap.textContent = a.getAttribute('data-caption') || '';
+      // «3 / 12» — сколько снимков и где ты сейчас; у одного снимка счётчик не нужен.
+      count.textContent = items.length > 1 ? (cur + 1) + ' / ' + items.length : '';
+      // «Скачать» — исходный файл снимка (фото новости, 02.12.2026); нет адреса — кнопки нет.
+      var dl = a.getAttribute('data-download');
+      download.hidden = !dl;
+      if (dl) download.setAttribute('href', dl); else download.removeAttribute('href');
       if (!box.open) box.showModal();
     }
     items.forEach(function (a, i) {
@@ -91,7 +100,35 @@
       if (e.key === 'ArrowRight') show(cur + 1);
     });
     box.addEventListener('close', function () { img.src = ''; });
+    // Листание пальцем на телефоне: короткий горизонтальный жест влево/вправо.
+    var x0 = null;
+    box.addEventListener('touchstart', function (e) { x0 = e.touches.length === 1 ? e.touches[0].clientX : null; }, { passive: true });
+    box.addEventListener('touchend', function (e) {
+      if (x0 === null) return;
+      var dx = e.changedTouches[0].clientX - x0;
+      x0 = null;
+      if (Math.abs(dx) > 50) show(cur + (dx < 0 ? 1 : -1));
+    });
   })();
+
+  // ПОЛЕ ТЕКСТА РАСТЁТ ВМЕСТЕ С ТЕКСТОМ (textarea[data-autogrow], текст новости, 02.12.2026):
+  // не меньше заданных rows, не больше 80 % высоты окна — дальше прокрутка внутри поля.
+  Array.prototype.forEach.call(document.querySelectorAll('textarea[data-autogrow]'), function (ta) {
+    function fit() {
+      var max = Math.round(window.innerHeight * 0.8);
+      var y = window.scrollY; // сброс высоты на миг укорачивает страницу — не даём ей прыгнуть
+      ta.style.height = '';
+      var base = ta.offsetHeight; // высота по rows
+      var want = ta.scrollHeight + (ta.offsetHeight - ta.clientHeight);
+      var h = Math.min(Math.max(want, base), Math.max(max, base));
+      ta.style.height = h + 'px';
+      ta.style.overflowY = want > h ? 'auto' : 'hidden';
+      if (window.scrollY !== y) window.scrollTo(window.scrollX, y);
+    }
+    ta.addEventListener('input', fit);
+    window.addEventListener('resize', fit);
+    fit();
+  });
 
   // Печатная версия рейтинга: кнопка «Сохранить как PDF» — это window.print().
   document.addEventListener('click', function (e) {
@@ -631,7 +668,7 @@
     text.appendChild(b);
     if (!compact) { var or = document.createElement('span'); or.className = 'file-drop__or'; or.textContent = ' или перетащите сюда'; text.appendChild(or); }
     zone.appendChild(icon); zone.appendChild(text);
-    if (!compact && input.accept) { var meta = document.createElement('span'); meta.className = 'file-drop__meta'; meta.textContent = input.accept.replace(/application\/[^,]+/g, '').replace(/image\/\*/, 'изображение').replace(/text\/csv/, '').split(',').map(function (x) { return x.trim().replace(/^\./, '').toUpperCase(); }).filter(Boolean).join(', '); zone.appendChild(meta); }
+    if (!compact && input.accept) { var meta = document.createElement('span'); meta.className = 'file-drop__meta'; meta.textContent = input.accept.replace(/application\/[^,]+/g, '').replace(/image\/\*/, 'изображение').replace(/image\/([a-z+]+)/g, '$1').replace(/text\/csv/, '').split(',').map(function (x) { return x.trim().replace(/^\./, '').toUpperCase(); }).filter(Boolean).join(', '); zone.appendChild(meta); }
     var nameEl = document.createElement('span'); nameEl.className = 'file-drop__name'; nameEl.setAttribute('data-file-name', ''); nameEl.hidden = true;
     box.appendChild(zone); box.appendChild(nameEl);
     initFileDrop(box);

@@ -25,7 +25,7 @@ import { mountTournamentSheets } from '../lib/tournament-sheet-routes.mjs';
 import {
   publishedNews,
   newsById,
-  newsAttachments,
+  newsMaterials,
   NEWS_CATEGORIES,
   tournamentList,
   tournamentFilterOptions,
@@ -49,7 +49,8 @@ import {
   entryOpens,
   calendarGrid,
 } from '../lib/content.mjs';
-import { uploadById, sendUpload, sendUploadInline } from '../lib/uploads.mjs';
+import { uploadById, sendUpload, sendUploadInline, sendThumbnail, sendPdfInline, viewableAs } from '../lib/uploads.mjs';
+import { docxHtml } from '../lib/doc-view.mjs';
 
 const LABELS = { erasedLabel: ERASED_LABEL };
 const sectionFor = (path) => SECTIONS.find((s) => s.path === path);
@@ -130,12 +131,65 @@ export default function mountPublic(app, { db, config, limitFeedback }) {
     // publishedOnly: черновик по прямой ссылке наружу не отдаём.
     const item = newsById(db, Number(req.params.id), { publishedOnly: true });
     if (!item) return next();
+    const { photos, documents } = newsMaterials(db, item.id);
     res.render('news-item', {
       title: `${item.title} — ФТСО`,
       metaDescription: descriptionFrom(item.summary || item.body),
       item,
-      attachments: newsAttachments(db, item.id),
+      photos,
+      documents,
     });
+  });
+
+  /**
+   * Вложение-файл ОПУБЛИКОВАННОЙ новости по номеру вложения; null — нет такого или черновик.
+   * Номер вложения проверяется вместе с номером новости: чужое вложение по своей новости не отдаётся.
+   */
+  const newsUpload = (req) => {
+    if (!/^\d+$/.test(req.params.id) || !/^\d+$/.test(req.params.aid)) return null;
+    if (!newsById(db, Number(req.params.id), { publishedOnly: true })) return null;
+    const a = db.prepare('SELECT upload_id FROM news_attachments WHERE id = ? AND news_id = ?').get(Number(req.params.aid), Number(req.params.id));
+    return a && a.upload_id ? uploadById(db, a.upload_id) : null;
+  };
+
+  // ФОТО НОВОСТИ (02.12.2026): снимок на экране (просмотр галереи) и миниатюра для плитки.
+  // Скачать — /files/:id, как любой опубликованный файл.
+  app.get('/news/:id/photos/:aid', (req, res, next) => {
+    const upload = newsUpload(req);
+    if (!upload || upload.kind !== 'image' || !sendUploadInline(req, res, upload, config.upload.dir)) return next();
+  });
+
+  app.get('/news/:id/photos/:aid/thumb', async (req, res, next) => {
+    const upload = newsUpload(req);
+    try {
+      if (!upload || !(await sendThumbnail(req, res, upload, config.upload.dir))) return next();
+    } catch (err) { next(err); }
+  });
+
+  // ДОКУМЕНТ НОВОСТИ НА ЭКРАНЕ (кнопка «Открыть»): PDF — просмотрщиком браузера, Word (.docx) —
+  // страницей с текстом документа. Остальное на экране не показать — только «Скачать».
+  app.get('/news/:id/files/:aid/view', async (req, res, next) => {
+    try {
+      const upload = newsUpload(req);
+      const view = viewableAs(upload);
+      if (view === 'pdf') {
+        if (!sendPdfInline(res, upload, config.upload.dir)) return next();
+        return;
+      }
+      if (view !== 'docx') return next();
+      const html = await docxHtml(upload, config.upload.dir);
+      if (html === null) return next();
+      const item = newsById(db, Number(req.params.id), { publishedOnly: true });
+      const a = db.prepare('SELECT title FROM news_attachments WHERE id = ?').get(Number(req.params.aid));
+      res.render('doc-view', {
+        title: `${a.title} — ФТСО`,
+        metaDescription: `Документ к новости «${item.title}».`,
+        item,
+        docTitle: a.title,
+        upload,
+        html,
+      });
+    } catch (err) { next(err); }
   });
 
   // --- турниры -------------------------------------------------------------

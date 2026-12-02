@@ -55,6 +55,25 @@ export function str(value, field, { min = 1, max = 200, required = true } = {}) 
   return v;
 }
 
+/**
+ * МНОГОСТРОЧНЫЙ ТЕКСТ (текст новости, 02.12.2026): хранится ровно так, как набран в редакторе, —
+ * абзацы, пустые строки, пробелы в начале и внутри строк, значки (•, ✓, —). Браузер присылает
+ * перевод строки как \r\n; приводим к \n, иначе разбивка на абзацы его не видит, а длина
+ * считается вдвое (раньше вставленный с абзацами текст выходил на сайте сплошным).
+ * Срезаются только пустые строки в начале и пробелы с пустыми строками в конце.
+ */
+export function multiline(value, field, { max = 20000, required = true } = {}) {
+  const v = typeof value === 'string'
+    ? value.replace(/\r\n?/g, '\n').replace(/^(?:[ \t\u00a0]*\n)+/, '').replace(/\s+$/, '')
+    : '';
+  if (!v.trim()) {
+    if (required) throw new ValidationError(`${field}: обязательное поле`);
+    return null;
+  }
+  if (v.length > max) throw new ValidationError(`${field}: максимум ${max} символов`);
+  return v;
+}
+
 export function oneOf(value, field, allowed, { required = true } = {}) {
   const v = typeof value === 'string' ? value.trim() : '';
   if (!v) {
