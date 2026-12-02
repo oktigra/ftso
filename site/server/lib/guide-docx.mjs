@@ -43,10 +43,17 @@ const clean = (s) => s
   .replace(/\s+/g, ' ')
   .trim();
 
+// ПОШАГОВЫЕ СПИСКИ (<ol> внутри пункта, 02.12.2026): шаги выносятся отдельными пунктами
+// с номерами «1. », «2. » — иначе первый шаг склеился бы с заголовком пункта, а номера пропали.
+const flat = html.replace(/<ol\b[^>]*>([\s\S]*?)<\/ol>\s*<\/li>/g, (whole, inner) => {
+  let n = 0;
+  return '</li>' + inner.replace(/<li\b[^>]*>/g, () => `<li>${++n}. `);
+});
+
 const blocks = [];
 const re = /<(h1|h2|li|p)\b[^>]*>([\s\S]*?)<\/\1>/g;
 let m;
-while ((m = re.exec(html))) {
+while ((m = re.exec(flat))) {
   const text = clean(m[2]);
   if (text) blocks.push({ tag: m[1], text });
 }

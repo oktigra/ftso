@@ -1228,6 +1228,12 @@ await check('инструкция: названия разделов и кноп
   }
   assert(/<a href="\/admin">«Сводка»<\/a>/.test(body), 'нет ссылки на «Сводку»');
   assert(body.includes('href="/admin/rating"'), 'нет ссылки на раздел «Рейтинг»');
+  // Пошагово «Как исправить данные игрока» (02.12.2026) — в странице и в Word с номерами шагов.
+  assert(/id="g-player-edit"[\s\S]*<ol>[\s\S]*href="\/admin\/players#players-q"[\s\S]*«Сохранить»/.test(body), 'нет пошагового пункта «Как исправить данные игрока»');
+  const { buildGuideDocx } = await import('./server/lib/guide-docx.mjs');
+  const { default: mammoth } = await import('mammoth');
+  const words = (await mammoth.extractRawText({ buffer: (await buildGuideDocx()).buf })).value;
+  assert(/Как исправить данные игрока[\s\S]{0,200}1\. Откройте «Игроки»[\s\S]*4\. Нажмите «Сохранить»/.test(words), 'в Word нет шагов с номерами');
   const docx = await http('/admin/guide.docx', { jar });
   eq(docx.status, 200, 'инструкция в Word собирается');
   return `${hrefs.length} адресов и ${anchors.length} якорей — все открываются, Word собирается`;
@@ -3473,7 +3479,8 @@ await check('инструкция Word собирается из того же �
   let xml = '';
   if (AdmZip) xml = new AdmZip(out).readAsText('word/document.xml');
   else xml = execFileSync('sh', ['-c', `unzip -p ${out} word/document.xml`]).toString();
-  const heads = [...xml.matchAll(/<w:t[^>]*>(\d+\. [^<]+)<\/w:t>/g)].map((m) => m[1]);
+  // Разделы — абзацы со стилем заголовка (шаги «1. Откройте…» внутри пунктов — обычный текст).
+  const heads = [...xml.matchAll(/<w:p>(?:(?!<\/w:p>)[\s\S])*?<w:pStyle w:val="Heading1"\/>(?:(?!<\/w:p>)[\s\S])*?<w:t[^>]*>(\d+\. [^<]+)<\/w:t>/g)].map((m) => m[1]);
   eq(heads.length, 12, `разделов в документе ${heads.length}, ожидалось 12`);
   assert(/Персональные данные/.test(xml) && /Рейтинг/.test(xml), 'нет ключевых разделов');
   assert(!/Ваша роль/.test(xml), 'служебная строка админки не должна попадать в документ');
