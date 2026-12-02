@@ -3,7 +3,8 @@
 // Общая идея доступа к файлам: файл виден публично ТОЛЬКО если он привязан к
 // опубликованной сущности. Проверка одна (publicUploadIds) — иначе «а вот тут
 // ещё один маршрут» рано или поздно отдаст наружу документ с модерации.
-import { str, isoDate, oneOf, intAtLeast, ValidationError } from './validate.mjs';
+import { str, multiline, isoDate, oneOf, intAtLeast, ValidationError } from './validate.mjs';
+import { viewableAs } from './uploads.mjs';
 
 // --- новости ---------------------------------------------------------------
 
@@ -14,7 +15,8 @@ export function newsInput(body) {
     category: body.category ? oneOf(body.category, 'Категория', Object.keys(NEWS_CATEGORIES)) : 'federation',
     title: str(body.title, 'Заголовок', { max: 200 }),
     summary: str(body.summary, 'Короткое описание', { max: 500, required: false }),
-    body: str(body.body, 'Текст', { max: 20000 }),
+    // Как набрано, так и показано: абзацы, пробелы, значки (02.12.2026).
+    body: multiline(body.body, 'Текст', { max: 20000 }),
     is_published: oneOf(String(body.is_published ?? '0'), 'Публикация', ['0', '1']) === '1' ? 1 : 0,
     published_at: body.published_at ? isoDate(body.published_at, 'Дата публикации') : null,
     // ТЗ 4.2 — автор материала; пусто = Федерация.
@@ -26,11 +28,27 @@ export function newsInput(body) {
 export function newsAttachments(db, newsId) {
   return db
     .prepare(
-      `SELECT a.id, a.title, a.url, a.upload_id, u.kind, u.original_name, u.size_bytes
+      `SELECT a.id, a.title, a.url, a.upload_id, u.kind, u.mime, u.stored_name, u.original_name, u.size_bytes
          FROM news_attachments a LEFT JOIN uploads u ON u.id = a.upload_id
         WHERE a.news_id = ? ORDER BY a.id`,
     )
     .all(newsId);
+}
+
+/**
+ * ФОТО И ДОКУМЕНТЫ НОВОСТИ (02.12.2026). Фото — все вложения-изображения: они показываются
+ * галереей миниатюр с просмотром на экране. Так и прикреплённые раньше одной кнопкой «Прикрепить
+ * файл» снимки сами переехали в галерею, без переноса данных. Документы — остальные файлы и
+ * ссылки; у файла есть view: 'pdf' | 'docx' | null — можно ли его открыть на экране.
+ */
+export function newsMaterials(db, newsId) {
+  const photos = [];
+  const documents = [];
+  for (const a of newsAttachments(db, newsId)) {
+    if (a.upload_id && a.kind === 'image') photos.push(a);
+    else documents.push({ ...a, view: a.upload_id ? viewableAs(a) : null, type: a.upload_id ? fileTypeLabel(a.original_name) : '' });
+  }
+  return { photos, documents };
 }
 
 /**

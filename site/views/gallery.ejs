@@ -40,15 +40,7 @@
           </li>
         <% }); %>
       </ul>
-      <dialog class="lightbox" data-lightbox aria-label="Просмотр фотографии">
-        <button class="lightbox__close" type="button" data-lightbox-close aria-label="Закрыть">×</button>
-        <button class="lightbox__nav lightbox__nav--prev" type="button" data-lightbox-prev aria-label="Предыдущая">‹</button>
-        <figure class="lightbox__figure">
-          <img class="lightbox__img" src="" alt="">
-          <figcaption class="lightbox__caption"></figcaption>
-        </figure>
-        <button class="lightbox__nav lightbox__nav--next" type="button" data-lightbox-next aria-label="Следующая">›</button>
-      </dialog>
+      <%- include('partials/lightbox') %>
     <% } %>
     <div class="panel notice gallery-legal">
       <p><strong>Репортажная съёмка соревнований.</strong> Снимки сделаны на открытых спортивных

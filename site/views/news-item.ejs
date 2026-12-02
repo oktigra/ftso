@@ -16,19 +16,50 @@
       <% } %>
       <% if (item.summary) { %><p class="lead"><%= item.summary %></p><% } %>
       <%
-      /* Текст выводится ЭКРАНИРОВАННО и с сохранением абзацев: редактор пишет
-         обычным текстом, HTML из админки в разметку не попадает. */
+      /* ТЕКСТ — ОДИН В ОДИН КАК В РЕДАКТОРЕ (02.12.2026): абзацы, пустые строки, пробелы в начале
+         и внутри строк, значки (•, ✓) — всё как набрал секретарь (white-space: pre-wrap). Текст
+         выводится ЭКРАНИРОВАННО: HTML из админки в разметку не попадает; адреса — ссылками. */
       %>
-      <% item.body.split(/\n{2,}/).forEach(function (para) { %>
-        <p><%- linkify(para) %></p>
-      <% }); %>
-      <% if (attachments.length) { %>
-        <h2 class="news-attach-title">Материалы</h2>
-        <ul class="news-attachments">
-          <% attachments.forEach(function (a) { %>
+      <div class="news-text"><%- linkify(item.body.replace(/\r\n?/g, '\n')) %></div>
+      <% if (photos.length) { %>
+        <h2 class="news-attach-title">Фото <span class="muted">(<%= photos.length %>)</span></h2>
+        <ul class="news-photos">
+          <% photos.forEach(function (p, i) { %>
             <li>
-              <% if (a.url) { %><a href="<%= a.url %>" rel="noopener nofollow" target="_blank"><%= a.title %> ↗</a>
-              <% } else { %><a href="/files/<%= a.upload_id %>"><%= a.title %></a> <span class="muted">(<%= a.original_name %><%= a.size_bytes ? ', ' + Math.max(1, Math.round(a.size_bytes / 1024)) + ' КБ' : '' %>)</span><% } %>
+              <a class="news-photo" href="/news/<%= item.id %>/photos/<%= p.id %>" data-gallery-item data-index="<%= i %>" data-download="/files/<%= p.upload_id %>">
+                <img src="/news/<%= item.id %>/photos/<%= p.id %>/thumb" alt="Фото <%= i + 1 %> к новости «<%= item.title %>»" loading="lazy">
+              </a>
+            </li>
+          <% }); %>
+        </ul>
+        <p class="muted news-photos-hint">Нажмите на фото, чтобы посмотреть крупно; листать — стрелками.</p>
+        <%- include('partials/lightbox') %>
+      <% } %>
+      <% if (documents.length) { %>
+        <h2 class="news-attach-title">Документы</h2>
+        <ul class="news-docs">
+          <% documents.forEach(function (d) { %>
+            <li class="doc-item news-doc">
+              <% if (d.url) { %>
+                <span class="doc-item__type" aria-hidden="true">Ссылка</span>
+                <span class="doc-item__body">
+                  <span class="doc-item__title"><%= d.title %></span>
+                  <span class="doc-item__meta"><%= d.url.replace(/^https?:\/\//, '').slice(0, 60) %></span>
+                </span>
+                <span class="news-doc__actions">
+                  <a class="btn btn--secondary btn--small" href="<%= d.url %>" rel="noopener nofollow" target="_blank">Открыть ↗</a>
+                </span>
+              <% } else { %>
+                <span class="doc-item__type" aria-hidden="true"><%= d.type %></span>
+                <span class="doc-item__body">
+                  <span class="doc-item__title"><%= d.title %></span>
+                  <span class="doc-item__meta"><%= d.original_name %><%= d.size_bytes ? ', ' + Math.max(1, Math.round(d.size_bytes / 1024)) + ' КБ' : '' %></span>
+                </span>
+                <span class="news-doc__actions">
+                  <% if (d.view) { %><a class="btn btn--secondary btn--small" href="/news/<%= item.id %>/files/<%= d.id %>/view" target="_blank">Открыть</a><% } %>
+                  <a class="btn btn--secondary btn--small" href="/files/<%= d.upload_id %>" download>Скачать</a>
+                </span>
+              <% } %>
             </li>
           <% }); %>
         </ul>

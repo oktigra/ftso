@@ -3993,16 +3993,15 @@ const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(
 const EXE = Buffer.concat([Buffer.from('MZ', 'latin1'), Buffer.alloc(64, 0)]);
 const ELF = Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.alloc(64, 0)]);
 const SHELL = fileOf('#!/bin/sh\nrm -rf /\n');
-/** ZIP с именем первой записи — так отличаем docx от голого архива. */
-function zipWithFirstEntry(name) {
-  const n = Buffer.from(name, 'latin1');
-  const head = Buffer.alloc(30);
-  head.writeUInt32LE(0x04034b50, 0);
-  head.writeUInt16LE(n.length, 26);
-  return Buffer.concat([head, n, Buffer.alloc(64, 0)]);
-}
-const DOCX = zipWithFirstEntry('[Content_Types].xml');
-const PLAIN_ZIP = zipWithFirstEntry('payload.sh');
+// Настоящие ZIP с оглавлением: docx отличается от голого архива составом записей, а не
+// порядком. Word кладёт [Content_Types].xml первым, LibreOffice — _rels/.rels (02.12.2026).
+const { zip: makeZip } = await import('./server/lib/xlsx.mjs');
+const CT = '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>';
+const DOCX = makeZip({ '[Content_Types].xml': CT, '_rels/.rels': '<Relationships/>', 'word/document.xml': '<w:document/>' });
+const DOCX_LIBREOFFICE = makeZip({ '_rels/.rels': '<Relationships/>', 'docProps/core.xml': '<x/>', 'word/document.xml': '<w:document/>', '[Content_Types].xml': CT });
+const XLSX_AS_DOCX = makeZip({ '[Content_Types].xml': CT, 'xl/workbook.xml': '<workbook/>' });
+const PLAIN_ZIP = makeZip({ 'payload.sh': '#!/bin/sh' });
+const JAR_WITH_TYPES = makeZip({ '[Content_Types].xml': CT, 'META-INF/MANIFEST.MF': 'Main-Class: X' });
 
 await check('тип определяется по magic bytes, а не по расширению и Content-Type', async () => {
   // Файл НАЗВАН документом, но внутри — исполняемый.
@@ -4033,7 +4032,15 @@ await check('голый ZIP не проходит как документ Office
   try { up.validateUpload({ buffer: PLAIN_ZIP, filename: 'polozhenie.docx', profile: 'tournament-doc' }); } catch (e) { err = e; }
   assert(err, 'голый zip прошёл под видом docx');
   assert(/не распознан/.test(err.message), `ожидался отказ по формату, получено: ${err.message}`);
-  return 'docx (первая запись [Content_Types].xml) принят, архив с payload.sh — отклонён';
+  let jar = null;
+  try { up.validateUpload({ buffer: JAR_WITH_TYPES, filename: 'polozhenie.docx', profile: 'tournament-doc' }); } catch (e) { jar = e; }
+  assert(jar && /не распознан/.test(jar.message), 'архив с [Content_Types].xml, но без документа внутри прошёл как docx');
+  // docx из LibreOffice: [Content_Types].xml не первой записью — раньше отбивался.
+  const lo = up.validateUpload({ buffer: DOCX_LIBREOFFICE, filename: 'protokol.docx', profile: 'news-doc' });
+  eq(lo.ext, 'docx', 'docx из LibreOffice не принят');
+  // Вид документа — по содержимому, а не по имени: таблица, названная .docx, остаётся xlsx.
+  eq(up.validateUpload({ buffer: XLSX_AS_DOCX, filename: 'tablica.docx', profile: 'tournament-doc' }).ext, 'xlsx', 'xlsx под именем .docx определён по имени');
+  return 'docx (Word и LibreOffice) принят, вид документа — по содержимому; архив с payload.sh и архив без документа внутри — отклонены';
 });
 
 await check('лимит размера и профиль назначения соблюдаются', async () => {
@@ -4057,6 +4064,160 @@ await check('лимит размера и профиль назначения с
   assert(empty && /пустой/.test(empty.message), 'пустой файл принят');
   return 'лимит размера, пустой файл и чужой профиль отклоняются; свой тип проходит';
 });
+
+await check('новости (02.12.2026): текст один в один как в редакторе; фото — галерея с миниатюрами, просмотром и «Скачать»; документы — «Открыть» и «Скачать»', async () => {
+  const { jar } = await login(ADMIN.user, ADMIN.pass);
+  const _csrf = tokenFrom((await http('/admin/news', { jar })).text);
+  // Браузер шлёт переводы строк как \r\n. Значки, пробелы в начале строки и двойные пробелы — как набраны.
+  const typed = 'Первый абзац.\r\n\r\nВопросы:\r\n• отчёт;\r\n✓ календарь  с поправками.\r\n\r\n    Строка с отступом.';
+  eq((await http('/admin/news', { method: 'POST', form: { _csrf, title: 'Собрание с фото', body: typed, is_published: '1', published_at: '2026-11-26' }, jar })).status, 302, 'создание');
+  const n = db.prepare("SELECT id, body FROM news WHERE title = 'Собрание с фото'").get();
+  eq(n.body, typed.replace(/\r\n/g, '\n'), 'текст сохранён не как набран (\\r\\n не приведён или срезаны пробелы)');
+  const admin = (await http('/admin/news', { jar })).text;
+  assert(/id="n-body" name="body" rows="20"[^>]*data-autogrow/.test(admin), 'поле «Текст» новой новости не стало большим и растущим');
+  assert(new RegExp(`id="b-${n.id}" name="body" rows="12"[^>]*data-autogrow`).test(admin), 'поле «Текст» в карточке новости не растёт');
+  assert(admin.includes('Прикрепить фото') && admin.includes('Прикрепить документ') && !admin.includes('Прикрепить файл'), 'фото и документы не разделены');
+  assert(new RegExp(`id="ph-${n.id}" type="file" name="photos" accept="image/[^"]*" multiple`).test(admin), 'фото нельзя выбрать сразу несколько');
+
+  const sharpMod = (await import('sharp')).default;
+  const shot = (color) => sharpMod({ create: { width: 1200, height: 800, channels: 3, background: color } }).jpeg().toBuffer();
+  const photos = [await shot('#2a6'), await shot('#26a')];
+  eq((await http(`/admin/news/${n.id}/photos`, { method: 'POST', multipart: { fields: { _csrf }, files: photos.map((b, i) => ({ field: 'photos', filename: `Собрание-${i + 1}.jpg`, type: 'image/jpeg', buffer: b })) }, jar })).headers.get('location'), `/admin/news#news-${n.id}`, 'после загрузки фото — к карточке новости');
+  // Пачка с одним негодным файлом не загружается вовсе.
+  const before = db.prepare('SELECT COUNT(*) AS n FROM uploads').get().n;
+  eq((await http(`/admin/news/${n.id}/photos`, { method: 'POST', multipart: { fields: { _csrf }, files: [{ field: 'photos', filename: 'ok.jpg', type: 'image/jpeg', buffer: photos[0] }, { field: 'photos', filename: 'x.pdf', type: 'image/jpeg', buffer: PDF }] }, jar })).status, 302, 'ответ на пачку с PDF');
+  eq(db.prepare('SELECT COUNT(*) AS n FROM uploads').get().n, before, 'пачка с негодным файлом загрузилась частично');
+  // Картинка в «Документы» не берётся — подсказка про «Прикрепить фото».
+  const asDoc = await http(`/admin/news/${n.id}/attachments`, { method: 'POST', multipart: { fields: { _csrf }, files: [{ field: 'file', filename: 'scan.jpg', type: 'image/jpeg', buffer: photos[0] }] }, jar });
+  eq(asDoc.status, 302, 'ответ на картинку в документах');
+  assert(/Прикрепить фото/.test((await http('/admin/news', { jar })).text), 'нет подсказки про «Прикрепить фото»');
+  // Снимок, прикреплённый раньше старой кнопкой «Прикрепить файл», сам считается фото.
+  const legacy = await up.storeUpload(db, { buffer: await shot('#a62'), filename: 'старое фото.jpg', profile: 'tournament-doc', dir: UPLOAD_DIR });
+  db.prepare('INSERT INTO news_attachments (news_id, upload_id, title) VALUES (?, ?, ?)').run(n.id, legacy.id, 'старое фото.jpg');
+  // Документы: PDF, Word (собран библиотекой docx — [Content_Types].xml у неё не первой записью), Excel.
+  const { Document, Packer, Paragraph } = await import('docx');
+  const docxBuf = await Packer.toBuffer(new Document({ sections: [{ children: [new Paragraph('Протокол собрания: решения приняты единогласно.')] }] }));
+  const pdfBuf = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF');
+  const { xlsxFromRows } = await import('./server/lib/xlsx.mjs');
+  for (const [fn, buf] of [['Положение.pdf', pdfBuf], ['Протокол.docx', docxBuf], ['Смета.xlsx', xlsxFromRows([['a']])]]) {
+    eq((await http(`/admin/news/${n.id}/attachments`, { method: 'POST', multipart: { fields: { _csrf }, files: [{ field: 'file', filename: fn, type: 'application/octet-stream', buffer: buf }] }, jar })).status, 302, `документ ${fn}`);
+  }
+  // Предел — 50 МБ на файл и для фото, и для документов (решение Алекса 02.12.2026), и он честный:
+  // форма печатает то же число, а разбор формы не обрывает файл раньше. Документ на 12 МБ проходит.
+  eq(up.UPLOAD_PROFILES['news-doc'].maxBytes, 50 * 1024 * 1024, 'предел документа новости');
+  eq(up.UPLOAD_PROFILES['news-photo'].maxBytes, 50 * 1024 * 1024, 'предел фото новости');
+  const limitDoc = up.uploadLimitMb('news-doc', config.upload.maxMb);
+  const limitPhoto = up.uploadLimitMb('news-photo', config.upload.maxMb);
+  assert(new RegExp(`id="af-${n.id}"[^>]*data-max-file-mb="${limitDoc}"`).test(admin) && new RegExp(`id="ph-${n.id}"[^>]*data-max-file-mb="${limitPhoto}"`).test(admin), 'форма печатает не тот предел файла');
+  const bigPdf = Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(12 * 1024 * 1024, 0x20), Buffer.from('\n%%EOF')]);
+  eq((await http(`/admin/news/${n.id}/attachments`, { method: 'POST', multipart: { fields: { _csrf, title: 'Большой скан' }, files: [{ field: 'file', filename: 'scan.pdf', type: 'application/pdf', buffer: bigPdf }] }, jar })).status, 302, 'документ на 12 МБ');
+  const big = db.prepare("SELECT a.id, a.upload_id FROM news_attachments a WHERE a.news_id = ? AND a.title = 'Большой скан'").get(n.id);
+  assert(big, 'документ на 12 МБ не принят — предел нечестный');
+  eq((await http(`/admin/news/${n.id}/attachments/${big.id}/delete`, { method: 'POST', form: { _csrf }, jar })).status, 302, 'удаление большого скана');
+  const atts = db.prepare('SELECT a.id, a.upload_id, a.title, u.kind, u.stored_name FROM news_attachments a JOIN uploads u ON u.id = a.upload_id WHERE a.news_id = ? ORDER BY a.id').all(n.id);
+  eq(atts.map((a) => a.kind).join(','), 'image,image,image,pdf,document,document', 'состав вложений');
+  eq(atts[4].title, 'Протокол', 'пустое название документа — имя файла без расширения');
+  const [p1, , old, pdf, word, excel] = atts;
+
+  const page = await http(`/news/${n.id}`);
+  eq(page.status, 200, 'новость');
+  assert(page.text.includes('<div class="news-text">Первый абзац.\n\nВопросы:\n• отчёт;\n✓ календарь  с поправками.\n\n    Строка с отступом.</div>'), 'текст на сайте не один в один с редактором');
+  eq((page.text.match(/class="news-photo"/g) || []).length, 3, 'на странице не три фото (два новых и старое)');
+  assert(page.text.includes(`href="/news/${n.id}/photos/${old.id}" data-gallery-item`) && page.text.includes(`data-download="/files/${old.upload_id}"`), 'старое фото не попало в галерею или без «Скачать»');
+  assert(!page.text.includes('старое фото.jpg') && !page.text.includes('Собрание-1.jpg'), 'имена файлов фото показаны на сайте');
+  assert(/<dialog class="lightbox" data-lightbox/.test(page.text) && page.text.includes('data-lightbox-download'), 'нет просмотра на весь экран со «Скачать»');
+  assert(page.text.includes(`href="/news/${n.id}/files/${pdf.id}/view" target="_blank">Открыть</a>`) && page.text.includes(`href="/files/${pdf.upload_id}" download>Скачать</a>`), 'у PDF нет «Открыть» и «Скачать»');
+  assert(page.text.includes(`/news/${n.id}/files/${word.id}/view`), 'у Word нет «Открыть»');
+  assert(!page.text.includes(`/news/${n.id}/files/${excel.id}/view`) && page.text.includes(`href="/files/${excel.upload_id}" download>Скачать</a>`), 'у Excel должно быть только «Скачать»');
+
+  const thumb = await http(`/news/${n.id}/photos/${p1.id}/thumb`);
+  eq(thumb.status, 200, 'миниатюра');
+  eq(thumb.headers.get('content-type'), 'image/jpeg', 'миниатюра — jpeg');
+  const thumbBuf = Buffer.from(await (await fetch(`${inst.base}/news/${n.id}/photos/${p1.id}/thumb`)).arrayBuffer());
+  const meta = await sharpMod(thumbBuf).metadata();
+  assert(Math.max(meta.width, meta.height) <= up.THUMB_SIDE, `миниатюра ${meta.width}×${meta.height} больше ${up.THUMB_SIDE}`);
+  const full = await http(`/news/${n.id}/photos/${p1.id}`);
+  eq(full.status, 200, 'снимок на экране');
+  assert(!/attachment/i.test(full.headers.get('content-disposition') || ''), 'снимок для просмотра ушёл вложением');
+  assert(/attachment/i.test((await http(`/files/${p1.upload_id}`)).headers.get('content-disposition') || ''), '«Скачать» не скачивает');
+  eq((await http(`/news/${n.id}/photos/${pdf.id}`)).status, 404, 'документ отдан как фото');
+  const pdfView = await http(`/news/${n.id}/files/${pdf.id}/view`);
+  eq(pdfView.status, 200, 'PDF на экране');
+  eq(pdfView.headers.get('content-type'), 'application/pdf', 'тип PDF');
+  assert(/^inline/.test(pdfView.headers.get('content-disposition') || ''), 'PDF не открывается на экране (не inline)');
+  const wordView = await http(`/news/${n.id}/files/${word.id}/view`);
+  eq(wordView.status, 200, 'Word на экране');
+  assert(wordView.text.includes('Протокол собрания: решения приняты единогласно.') && wordView.text.includes(`href="/files/${word.upload_id}" download`), 'на странице Word нет текста документа или «Скачать»');
+  eq((await http(`/news/${n.id}/files/${excel.id}/view`)).status, 404, 'Excel на экране не показывается — только скачать');
+  const { sanitizeDocHtml } = await import('./server/lib/doc-view.mjs');
+  eq(sanitizeDocHtml('<p><a href="javascript:alert(1)">x</a><a href="https://ftso67.ru/">y</a><img src="https://evil.example/t.png" /><img src="data:image/png;base64,AAAA" /></p>'), '<p><a>x</a><a href="https://ftso67.ru/">y</a><img src="data:image/png;base64,AAAA" /></p>', 'ссылки и картинки из Word не почищены');
+
+  // Черновик: ни фото, ни миниатюры, ни документа на экране; в админке миниатюра видна.
+  db.prepare('UPDATE news SET is_published = 0 WHERE id = ?').run(n.id);
+  for (const u of [`/news/${n.id}/photos/${p1.id}`, `/news/${n.id}/photos/${p1.id}/thumb`, `/news/${n.id}/files/${pdf.id}/view`, `/news/${n.id}/files/${word.id}/view`]) eq((await http(u)).status, 404, `черновик отдаёт ${u}`);
+  eq((await http(`/admin/news/${n.id}/photos/${p1.id}/thumb`, { jar })).status, 200, 'в админке миниатюры черновика нет');
+  eq((await http(`/admin/news/${n.id}/photos/${p1.id}/thumb`)).status, 302, 'миниатюра админки без входа');
+  // Удаление фото уносит и файл, и миниатюру.
+  const thumbPath = up.thumbnailPath(UPLOAD_DIR, db.prepare('SELECT * FROM uploads WHERE id = ?').get(p1.upload_id));
+  assert(existsSync(thumbPath), 'миниатюра не легла на диск');
+  eq((await http(`/admin/news/${n.id}/attachments/${p1.id}/delete`, { method: 'POST', form: { _csrf }, jar })).status, 302, 'удаление фото');
+  assert(!existsSync(thumbPath), 'миниатюра осталась после удаления фото');
+  eq((await http(`/admin/news/${n.id}/delete`, { method: 'POST', form: { _csrf }, jar })).status, 302, 'удаление новости');
+  eq(db.prepare('SELECT COUNT(*) AS n FROM uploads WHERE id IN (' + atts.map((a) => a.upload_id).join(',') + ')').get().n, 0, 'файлы новости не удалены');
+  db.prepare('DELETE FROM write_attempts').run();
+  return 'текст с \\r\\n, значками и отступами — один в один; предел 50 МБ честный (документ 12 МБ принят); фото пачкой (с негодным — ни одного), старые снимки в галерее, миниатюры ≤480 px; PDF и Word открываются на экране, Excel — только скачать; черновик закрыт; удаление чистит миниатюры';
+});
+
+await check('новости в браузере: поле «Текст» растёт с текстом; фото открывается на весь экран, листается, есть «Скачать»', async () => {
+  const { chromium } = await import('playwright');
+  const nid = Number(db.prepare("INSERT INTO news (title, body, is_published, published_at) VALUES ('Новость с галереей', 'Текст', 1, '2026-11-26')").run().lastInsertRowid);
+  const sharpMod = (await import('sharp')).default;
+  const ids = [];
+  for (const c of ['#2a6', '#26a', '#a26']) {
+    const u = await up.storeUpload(db, { buffer: await sharpMod({ create: { width: 900, height: 600, channels: 3, background: c } }).jpeg().toBuffer(), filename: 'f.jpg', profile: 'gallery', dir: UPLOAD_DIR });
+    ids.push(u.id);
+    db.prepare('INSERT INTO news_attachments (news_id, upload_id, title) VALUES (?, ?, ?)').run(nid, u.id, 'f.jpg');
+  }
+  const browser = await chromium.launch({ executablePath: CHROMIUM, args: ['--no-sandbox'] });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    await page.goto(`${inst.base}/news/${nid}`, { waitUntil: 'networkidle' });
+    const tiles = page.locator('.news-photo img');
+    eq(await tiles.count(), 3, 'три миниатюры');
+    assert(await tiles.first().evaluate((i) => i.complete && i.naturalWidth > 0), 'миниатюра не загрузилась');
+    await page.locator('.news-photo').nth(1).click();
+    await page.waitForTimeout(150);
+    assert(await page.locator('dialog.lightbox').evaluate((d) => d.open), 'фото не открылось на весь экран');
+    eq(await page.locator('[data-lightbox-count]').textContent(), '2 / 3', 'счётчик снимков');
+    eq(await page.locator('[data-lightbox-download]').getAttribute('href'), `/files/${ids[1]}`, '«Скачать» ведёт не на свой снимок');
+    await page.keyboard.press('ArrowRight');
+    eq(await page.locator('[data-lightbox-count]').textContent(), '3 / 3', 'стрелка вправо не листает');
+    await page.keyboard.press('Escape');
+    assert(!(await page.locator('dialog.lightbox').evaluate((d) => d.open)), 'Esc не закрывает просмотр');
+    // Поле «Текст»: по умолчанию высокое, растёт с текстом до 80 % окна, дальше — прокрутка внутри.
+    await page.goto(`${inst.base}/login`);
+    await page.fill('input[name=username]', ADMIN.user);
+    await page.fill('input[name=password]', ADMIN.pass);
+    await Promise.all([page.waitForNavigation(), page.click('form button[type=submit]')]);
+    await page.goto(`${inst.base}/admin/news`, { waitUntil: 'networkidle' });
+    const ta = page.locator('#n-body');
+    const h0 = (await ta.boundingBox()).height;
+    assert(h0 >= 380, `поле «Текст» по умолчанию низкое: ${Math.round(h0)}px`);
+    await ta.fill(Array.from({ length: 40 }, (_, i) => `Строка ${i + 1}`).join('\n'));
+    const h1 = (await ta.boundingBox()).height;
+    assert(h1 > h0 + 100, `поле не выросло с текстом: ${Math.round(h0)} → ${Math.round(h1)}px`);
+    await ta.fill(Array.from({ length: 300 }, (_, i) => `Строка ${i + 1}`).join('\n'));
+    const h2 = (await ta.boundingBox()).height;
+    assert(h2 <= 900 * 0.8 + 2, `поле выросло выше 80 % окна: ${Math.round(h2)}px`);
+    eq(await ta.evaluate((t) => getComputedStyle(t).overflowY), 'auto', 'у длинного текста нет прокрутки внутри поля');
+  } finally {
+    await browser.close();
+    db.prepare('DELETE FROM news WHERE id = ?').run(nid);
+    for (const id of ids) up.deleteUpload(db, id, UPLOAD_DIR);
+  }
+  return 'миниатюры загружаются; просмотр на весь экран: «2 / 3», стрелки, Esc, «Скачать» своего снимка; поле «Текст» ≥380 px, растёт, не выше 80 % окна';
+});
+
 
 await check('файл лежит ВНЕ webroot под случайным именем', async () => {
   const row = await up.storeUpload(db, {

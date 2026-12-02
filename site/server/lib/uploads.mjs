@@ -15,8 +15,8 @@
 //  6) ресайз изображений.
 import sharp from 'sharp';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, writeFileSync, existsSync, unlinkSync, statSync } from 'node:fs';
-import { resolve, join } from 'node:path';
+import { mkdirSync, writeFileSync, existsSync, unlinkSync, statSync, renameSync } from 'node:fs';
+import { resolve, join, dirname } from 'node:path';
 import { ValidationError } from './validate.mjs';
 
 // --- распознавание типа ----------------------------------------------------
@@ -52,16 +52,54 @@ export function looksExecutable(buf) {
 }
 
 /**
- * OOXML (docx/xlsx) — это ZIP, но и .jar, и .apk, и просто архив — тоже ZIP.
- * Поэтому мало увидеть «PK\x03\x04»: смотрим ИМЯ ПЕРВОЙ ЗАПИСИ архива. У
- * документов Office это «[Content_Types].xml». Голый zip внутрь не пролезет.
+ * Имена записей ZIP по оглавлению архива (central directory) — без распаковки. null — это не
+ * целый ZIP (нет конца оглавления или оно битое).
+ */
+export function zipEntryNames(buf) {
+  if (buf.length < 22) return null;
+  // Конец оглавления — в последних 22 байтах плюс комментарий архива (до 64 КБ).
+  const from = Math.max(0, buf.length - 22 - 0xffff);
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= from; i--) {
+    if (buf[i] === 0x50 && buf[i + 1] === 0x4b && buf[i + 2] === 0x05 && buf[i + 3] === 0x06) { eocd = i; break; }
+  }
+  if (eocd < 0) return null;
+  const count = buf.readUInt16LE(eocd + 10);
+  let off = buf.readUInt32LE(eocd + 16);
+  const names = [];
+  for (let n = 0; n < count; n++) {
+    if (off + 46 > buf.length || buf.readUInt32LE(off) !== 0x02014b50) return null;
+    const nameLength = buf.readUInt16LE(off + 28);
+    const extraLength = buf.readUInt16LE(off + 30);
+    const commentLength = buf.readUInt16LE(off + 32);
+    if (off + 46 + nameLength > buf.length) return null;
+    names.push(buf.toString('utf8', off + 46, off + 46 + nameLength));
+    off += 46 + nameLength + extraLength + commentLength;
+  }
+  return names;
+}
+
+// Главная часть каждого вида документа Office: по ней docx, xlsx и pptx различаются по СОДЕРЖИМОМУ.
+const OOXML_MAIN_PARTS = [
+  { part: 'word/document.xml', ext: 'docx', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' },
+  { part: 'xl/workbook.xml', ext: 'xlsx', mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+  { part: 'ppt/presentation.xml', ext: 'pptx', mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' },
+];
+
+/**
+ * OOXML (docx/xlsx/pptx) — это ZIP, но и .jar, и .apk, и просто архив — тоже ZIP. Поэтому
+ * мало увидеть «PK\x03\x04»: в оглавлении архива должны быть «[Content_Types].xml» и главная
+ * часть документа (word/document.xml и т. п.). Голый zip внутрь не пролезет.
+ *
+ * Раньше смотрели только ИМЯ ПЕРВОЙ ЗАПИСИ, а порядок записей у программ разный: Word кладёт
+ * первым [Content_Types].xml, а LibreOffice — _rels/.rels, и docx из LibreOffice не принимался
+ * нигде на сайте (02.12.2026).
  */
 function ooxmlKind(buf) {
   if (!startsWith(buf, [0x50, 0x4b, 0x03, 0x04])) return null;
-  if (buf.length < 30) return null;
-  const nameLength = buf.readUInt16LE(26);
-  const name = buf.slice(30, 30 + nameLength).toString('latin1');
-  return name === '[Content_Types].xml' ? 'ooxml' : null;
+  const names = zipEntryNames(buf);
+  if (!names || !names.includes('[Content_Types].xml')) return null;
+  return OOXML_MAIN_PARTS.find((p) => names.includes(p.part)) || null;
 }
 
 /** Тип по содержимому. null — формат не опознан (значит, не пропускаем). */
@@ -77,12 +115,9 @@ export function sniffType(buf) {
   if (startsWith(buf, ascii('RIFF')) && startsWith(buf, ascii('WEBP'), 8)) {
     return { kind: 'image', mime: 'image/webp', ext: 'webp' };
   }
-  if (ooxmlKind(buf)) {
-    // docx и xlsx неразличимы по первым байтам — уточняем расширением, но
-    // ТОЛЬКО в пределах уже доказанного «это документ Office».
-    return { kind: 'document', mime: 'application/vnd.openxmlformats-officedocument', ext: 'docx' };
-  }
-  // Старые .doc/.xls — контейнер OLE2.
+  const ooxml = ooxmlKind(buf);
+  if (ooxml) return { kind: 'document', mime: ooxml.mime, ext: ooxml.ext };
+  // Старые .doc/.xls/.ppt — контейнер OLE2.
   if (startsWith(buf, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])) {
     return { kind: 'document', mime: 'application/msword', ext: 'doc' };
   }
@@ -96,8 +131,20 @@ export const SCAN_MAX_SIDE = 3508;
 export const UPLOAD_PROFILES = {
   // Документы турнира: положение, сетка, протокол.
   'tournament-doc': { kinds: ['pdf', 'document', 'image'], maxBytes: 10 * 1024 * 1024 },
-  // Галерея и любые картинки витрины.
+  // Галерея и любые картинки витрины (и фото к новости).
   gallery: { kinds: ['image'], maxBytes: 8 * 1024 * 1024 },
+  // Фото к новости (02.12.2026): галерея миниатюр с просмотром на весь экран. 50 МБ на снимок
+  // (решение Алекса, как у «Документов»): снимок с телефона или фотоаппарата берётся как есть,
+  // а на диск ложится пересобранным — без EXIF и не больше 2400 px по стороне (хватает на весь
+  // экран компьютера). Сколько снимков за раз — упирается в потолок прокси (64 МБ на запрос).
+  'news-photo': { kinds: ['image'], maxBytes: 50 * 1024 * 1024, imageMaxSide: 2400 },
+  // Документы к новости (02.12.2026): PDF и Office, до 50 МБ (решение Алекса). Картинку сюда
+  // не берём, чтобы она не легла «файлом»: для неё «Прикрепить фото».
+  'news-doc': {
+    kinds: ['pdf', 'document'],
+    maxBytes: 50 * 1024 * 1024,
+    wrongKind: { image: 'Это изображение. Фото прикрепляются кнопкой «Прикрепить фото» и показываются на сайте галереей.' },
+  },
   // Раздел «Документы» федерации. Сканы (устав, свидетельства) часто сняты картинкой —
   // принимаем и их (01.12.2026: бухгалтер не мог загрузить учредительные документы).
   // imageMaxSide — потолок стороны картинки: скан листа A4 при 300 dpi — 3508 px; ужать
@@ -121,7 +168,13 @@ export function uploadLimitMb(profile, proxyMb) {
   return proxyMb > 0 ? Math.min(own, proxyMb) : own;
 }
 
-const OOXML_EXTS = { docx: 'docx', xlsx: 'xlsx', pptx: 'pptx' };
+// OLE2 (.doc, .xls, .ppt) по первым байтам не различить — уточняем расширением, но ТОЛЬКО в
+// пределах уже доказанного «это старый документ Office». Раньше .xls сохранялся как «….xls.doc».
+const OLE_EXTS = {
+  doc: { ext: 'doc', mime: 'application/msword' },
+  xls: { ext: 'xls', mime: 'application/vnd.ms-excel' },
+  ppt: { ext: 'ppt', mime: 'application/vnd.ms-powerpoint' },
+};
 
 /**
  * ПРОВЕРКА одного файла. Бросает ValidationError с человеческим текстом —
@@ -148,16 +201,16 @@ export function validateUpload({ buffer, filename = '', profile = 'tournament-do
     );
   }
   if (!rules.kinds.includes(sniffed.kind)) {
-    throw new ValidationError(`Такой тип файла в этот раздел загружать нельзя (${sniffed.mime}).`);
+    throw new ValidationError(
+      (rules.wrongKind && rules.wrongKind[sniffed.kind]) || `Такой тип файла в этот раздел загружать нельзя (${sniffed.mime}).`,
+    );
   }
 
-  // Расширение НЕ решает, что это за файл, но помогает отличить docx от xlsx
-  // внутри уже доказанного OOXML. Всё остальное берётся из содержимого.
-  let ext = sniffed.ext;
+  // Расширение НЕ решает, что это за файл, но помогает отличить .xls от .doc внутри уже
+  // доказанного OLE2. docx/xlsx/pptx различаются по содержимому (ooxmlKind).
   const claimed = String(filename).toLowerCase().split('.').pop();
-  if (sniffed.kind === 'document' && OOXML_EXTS[claimed]) ext = OOXML_EXTS[claimed];
-
-  return { ...sniffed, ext, size: buffer.length };
+  const ole = sniffed.mime === 'application/msword' && OLE_EXTS[claimed];
+  return { ...sniffed, ...(ole || {}), size: buffer.length };
 }
 
 // --- изображения -----------------------------------------------------------
@@ -298,6 +351,8 @@ export function deleteUpload(db, id, dir) {
   if (!row) return false;
   const path = storagePath(dir, row.stored_name);
   if (existsSync(path)) unlinkSync(path);
+  const thumb = thumbnailPath(dir, row);
+  if (existsSync(thumb)) unlinkSync(thumb);
   db.prepare('DELETE FROM uploads WHERE id = ?').run(id);
   return true;
 }
@@ -344,6 +399,88 @@ export function sendUploadInline(req, res, row, dir) {
   res.setHeader('Content-Type', row.mime);
   res.setHeader('Content-Length', statSync(path).size);
   res.setHeader('Content-Disposition', 'inline');
+  res.sendFile(path);
+  return true;
+}
+
+// --- миниатюры и просмотр на экране ----------------------------------------
+
+// Сторона миниатюры: плитка галереи новости ~240 px, на экранах с плотностью 2 — 480.
+export const THUMB_SIDE = 480;
+
+/** Миниатюра лежит рядом с файлами, в thumbs/; имя — от имени файла, удаляется вместе с ним. */
+export function thumbnailPath(dir, row) {
+  return resolve(dir, 'thumbs', `${row.stored_name}.${THUMB_SIDE}.jpg`);
+}
+
+/**
+ * МИНИАТЮРА ИЗОБРАЖЕНИЯ (фото к новости, 02.12.2026): вместо полного снимка в плитку уходит
+ * уменьшенная копия ~30–60 КБ — страница с двадцатью фото не тянет двадцать полноразмерных.
+ * Делается при первом запросе и кладётся на диск; исходник уже без EXIF (normalizeImage).
+ * Прозрачность PNG — на белом: JPEG её не держит.
+ */
+export async function sendThumbnail(req, res, row, dir) {
+  if (row.kind !== 'image' || row.mime === 'image/svg+xml') return false;
+  const src = storagePath(dir, row.stored_name);
+  if (!existsSync(src)) return false;
+  const path = thumbnailPath(dir, row);
+  if (!existsSync(path)) {
+    const out = await sharp(src, { failOn: 'error' })
+      .rotate()
+      .resize({ width: THUMB_SIDE, height: THUMB_SIDE, fit: 'inside', withoutEnlargement: true })
+      .flatten({ background: '#ffffff' })
+      .jpeg({ quality: 78, mozjpeg: true })
+      .toBuffer();
+    mkdirSync(dirname(path), { recursive: true });
+    // Через временный файл: параллельный запрос не должен прочитать недописанную миниатюру.
+    const tmp = `${path}.${randomBytes(4).toString('hex')}.tmp`;
+    writeFileSync(tmp, out, { mode: 0o640 });
+    renameSync(tmp, path);
+  }
+  const etag = `"t${THUMB_SIDE}-${row.sha256.slice(0, 28)}"`;
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('ETag', etag);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  if (req.headers['if-none-match'] === etag) {
+    res.status(304).end();
+    return true;
+  }
+  res.setHeader('Content-Type', 'image/jpeg');
+  res.setHeader('Content-Length', statSync(path).size);
+  res.setHeader('Content-Disposition', 'inline');
+  res.sendFile(path);
+  return true;
+}
+
+/**
+ * Можно ли показать файл на экране, не скачивая: PDF — встроенным просмотрщиком браузера,
+ * Word (.docx) — страницей сайта с текстом документа (lib/doc-view.mjs). Excel, PowerPoint и
+ * старые .doc/.xls браузер сам не показывает — у них только «Скачать».
+ */
+export function viewableAs(row) {
+  if (!row) return null;
+  if (row.kind === 'pdf') return 'pdf';
+  if (row.kind === 'document' && String(row.stored_name).endsWith('.docx')) return 'docx';
+  return null;
+}
+
+/**
+ * PDF НА ЭКРАНЕ: отдаётся inline, браузер открывает его своим просмотрщиком (кнопка «Открыть»).
+ * Просмотрщик PDF работает отдельно от страниц сайта и к cookie домена доступа не имеет;
+ * nosniff и тип из базы — как у всех отдач. Остальное — как раньше, вложением.
+ */
+export function sendPdfInline(res, row, dir) {
+  if (row.kind !== 'pdf') return sendUpload(res, row, dir);
+  const path = storagePath(dir, row.stored_name);
+  if (!existsSync(path)) return false;
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Content-Length', statSync(path).size);
+  res.setHeader(
+    'Content-Disposition',
+    `inline; filename="${row.original_name.replace(/[^\x20-\x7e]/g, '_')}"; ` +
+      `filename*=UTF-8''${encodeURIComponent(row.original_name)}`,
+  );
   res.sendFile(path);
   return true;
 }
