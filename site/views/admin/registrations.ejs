@@ -96,7 +96,7 @@
               <div class="field field--wide">
                 <label for="link-any-<%= r.id %>">или привязать к другому игроку</label>
                 <input id="link-any-<%= r.id %>" name="link_player" list="reg-players-list" autocomplete="off" maxlength="140"
-                       placeholder="#12 или начните вводить фамилию">
+                       placeholder="#12 или фамилия">
               </div>
               <button class="btn btn--primary btn--small" type="submit">Одобрить</button>
             </form>
@@ -104,8 +104,8 @@
             <form method="post" action="/admin/registrations/<%= r.id %>/reject" class="inline-form">
               <input type="hidden" name="_csrf" value="<%= csrfToken %>">
               <div class="field">
-                <label for="reason-<%= r.id %>">Причина отказа</label>
-                <input id="reason-<%= r.id %>" name="reason" maxlength="300" placeholder="необязательно, но её увидит заявитель">
+                <label for="reason-<%= r.id %>">Причина отказа (её увидит заявитель)</label>
+                <input id="reason-<%= r.id %>" name="reason" maxlength="300" placeholder="необязательно">
               </div>
               <button class="btn btn--danger btn--small" type="submit">Отклонить</button>
             </form>

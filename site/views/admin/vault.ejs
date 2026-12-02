@@ -11,13 +11,13 @@
       на публичном сайте эти файлы не появляются нигде. Файлы входят в ежедневный бэкап сервера.</p>
     <form method="post" action="/admin/vault" class="stacked-form" enctype="multipart/form-data">
       <input type="hidden" name="_csrf" value="<%= csrfToken %>">
-      <div class="field"><label for="v-title">Название</label><input id="v-title" name="title" maxlength="200" required placeholder="Справка о местоположении сервера № 1633 от 04.09.2026"></div>
+      <div class="field"><label for="v-title">Название</label><input id="v-title" name="title" maxlength="200" required placeholder="Справка хостинга от 04.09.2026"></div>
       <div class="field"><label for="v-category">Категория</label>
         <select id="v-category" name="category" required>
           <% categories.forEach(function (c) { %><option value="<%= c %>"><%= c %></option><% }); %>
         </select>
       </div>
-      <div class="field"><label for="v-note">Примечание</label><input id="v-note" name="note" maxlength="500" placeholder="кто выдал, срок действия, к чему относится"></div>
+      <div class="field"><label for="v-note">Примечание</label><textarea id="v-note" name="note" maxlength="500" rows="2" placeholder="кто выдал, срок действия, к чему относится"></textarea></div>
       <div class="field"><label for="v-file">Файл</label><input id="v-file" name="file" type="file" required accept=".pdf,.docx,.xlsx,.pptx,.jpg,.jpeg,.png" data-max-file-mb="<%= uploadLimits['internal-doc'] %>" data-max-mb="<%= uploadLimits.total %>"></div>
       <p class="field-error" data-size-warning hidden></p>
       <p class="field-hint">PDF, документы Office или изображения до <%= uploadLimits['internal-doc'] %> МБ. Тип проверяется по содержимому файла, не по расширению.</p>

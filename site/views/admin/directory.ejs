@@ -39,7 +39,7 @@
         %>
         <div class="field">
           <label for="new-basis">Основание публикации *</label>
-          <input id="new-basis" name="basis" maxlength="200" required placeholder="например: согласие от 01.07.2026">
+          <input id="new-basis" name="basis" maxlength="200" required placeholder="согласие от 01.07.2026">
         </div>
         <div class="field">
           <label for="new-doc-date">Дата документа *</label>
@@ -80,7 +80,7 @@
                 <% } %></td>
               <% }); %>
               <% if (spec.personal) { %>
-                <td><input form="edit-<%= spec.key %>-<%= row.id %>" name="basis" maxlength="200" required value="<%= row.basis || '' %>"></td>
+                <td><input class="input--wide" form="edit-<%= spec.key %>-<%= row.id %>" name="basis" maxlength="200" required value="<%= row.basis || '' %>"></td>
                 <td><input form="edit-<%= spec.key %>-<%= row.id %>" name="document_date" type="date" required value="<%= row.document_date || '' %>" aria-label="Дата документа"></td>
               <% } %>
               <% if (spec.photo) { %>

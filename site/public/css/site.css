@@ -924,6 +924,14 @@ textarea{border-radius:.8rem;}
 .field input, .field select, .field textarea{min-width:11rem;}
 .field input:focus, .field select:focus{border-color:var(--primary); outline:none;}
 .field--wide input{min-width:18rem;}
+/* РАЗМЕРЫ ПОЛЕЙ (02.12.2026, проверка разметки tools/layout-audit.mjs): текст в поле, подсказка
+   и выбранный вариант списка видны целиком, поля и кнопки не наползают друг на друга.
+   Широкое поле в строке растёт на свободное место, а не стоит в 20 символов. */
+.inline-form > .field--wide, .filters > .field--wide{flex:1 1 18rem;}
+.inline-form > .field--wide input, .inline-form > .field--wide select, .inline-form > .field--wide textarea,
+.filters > .field--wide input, .filters > .field--wide select{width:100%; min-width:0;}
+/* Список никогда не шире своего контейнера (иначе на телефоне вся страница уезжает вбок). */
+select{max-width:100%;}
 .filters .btn{padding:.65rem 1.25rem;}
 
 .rating-summary{display:flex; flex-wrap:wrap; gap:.75rem; align-items:center; margin:0 0 1rem;}
@@ -971,7 +979,18 @@ html[data-theme="dark"] .flash--error{color:#ff9b9b;}
 /* строки-редакторы: поля компактнее обычных, чтобы таблица не расползалась */
 .admin-table--edit{min-width:860px;}
 .admin-table--edit td{padding:.6rem .75rem;}
-.admin-table--edit input, .admin-table--edit select{min-width:0; width:100%; padding:.42rem .6rem; font-size:.92rem; border-radius:.55rem;}
+.admin-table--edit input, .admin-table--edit select{width:100%; padding:.42rem .6rem; font-size:.92rem; border-radius:.55rem;}
+/* Колонки строк-редакторов не сжимаются до нечитаемого (02.12.2026: в «Игроках» город, пол и
+   разряд показывали 2–3 буквы). Текстовое поле — от 12rem (почта, «согласие от 01.07.2026»
+   целиком); короткое поле с size (РНИ) — от 7rem; дата — от 10rem; список — по самому длинному варианту. Лишнее уходит в прокрутку
+   таблицы, «Действия» приклеены справа. */
+.admin-table--edit input:not([type]), .admin-table--edit input[type=text], .admin-table--edit input[type=email],
+.admin-table--edit input[type=url], .admin-table--edit input[type=tel], .admin-table--edit input[type=number]{min-width:12rem;}
+.admin-table--edit input[size]{min-width:7rem;}
+.admin-table--edit input.input--wide{min-width:16rem;} /* основание публикации: «согласие от 01.07.2026 № …» */
+.admin-table--edit input[type=date]{min-width:10rem;}
+.admin-table--edit select{width:auto; min-width:100%; max-width:none;}
+.admin-table--edit td:last-child .btn, .admin-table--edit td:last-child summary.btn{white-space:nowrap;}
 .admin-table--edit .inline-form{gap:.4rem; flex-wrap:wrap; max-width:14rem;}
 /* Колонка «Действия» ПРИКЛЕЕНА к правому краю прокрутки: таблица игроков шире
    контейнера, и кнопки «Сохранить / Удалить / Ссылка в кабинет» уезжали за
@@ -996,7 +1015,11 @@ html[data-theme="dark"] .flash--error{color:#ff9b9b;}
 .stacked-form{display:flex; flex-direction:column; gap:1.1rem;}
 .stacked-form .field{display:flex; flex-direction:column; gap:.35rem;}
 .stacked-form input[type=text], .stacked-form input[type=email], .stacked-form input[type=date],
-.stacked-form input[type=tel], .stacked-form select{width:100%;}
+.stacked-form input[type=tel], .stacked-form select,
+/* Поля без type (так написана большая часть форм), а также url/number/password/search —
+   тоже во всю ширину: раньше они стояли в 20 символов и обрезали текст и подсказку. */
+.stacked-form input:not([type]), .stacked-form input[type=url], .stacked-form input[type=number],
+.stacked-form input[type=password], .stacked-form input[type=search], .stacked-form textarea{width:100%;}
 .field-hint{font-size:.85rem; color:var(--muted); margin:0;}
 /* ЗОНА ФАЙЛА (18.09.2026): крупная площадка вместо системного «Выберите файл». Сам input
    визуально скрыт, но живой: фокус с клавиатуры подсвечивает зону (:focus-within), клик по
@@ -1121,6 +1144,12 @@ html[data-theme="dark"] .flash--error{color:#ff9b9b;}
      они уезжают за край, и появляется горизонтальный скролл. */
   .admin-bar{flex-wrap:wrap; gap:.5rem;}
   .inline-form{flex-wrap:wrap;}
+  /* Поля форм в строку на телефоне — каждое во всю ширину: иначе подсказка и выбранный
+     вариант списка обрезаются, а соседние поля наползают. */
+  .inline-form > .field, .filters > .field{flex:1 1 100%;}
+  .inline-form > .field input:not([type=checkbox]):not([type=radio]):not([type=file]),
+  .inline-form > .field select, .inline-form > .field textarea,
+  .filters > .field input:not([type=checkbox]):not([type=radio]), .filters > .field select{width:100%; min-width:0;}
   .reg-actions{flex-direction:column; align-items:stretch; gap:1rem;}
   .form-panel{max-width:none;}
 }
@@ -1351,7 +1380,13 @@ html[data-theme="dark"] .dev-notice{background:#16293d; color:#dce8f2;}
 .field-row .field{display:flex; flex-direction:column; justify-content:flex-end; min-width:0;}
 .field-row .field label{white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
 @media (max-width:640px){.field-row{grid-template-columns:1fr;}}
-.name-cell{display:grid; gap:.25rem; min-width:11rem;}
+/* Поля строки — во всю свою колонку; широкое поле (приказ о разряде) — на две колонки,
+   иначе длинный текст приказа виден наполовину (02.12.2026). */
+.field-row .field > input:not([type=checkbox]):not([type=radio]), .field-row .field > select{width:100%; min-width:0;}
+@media (min-width:641px){.field-row > .field--wide{grid-column:span 2;}}
+.name-cell{display:grid; gap:.25rem; min-width:12rem;}
+.rank-details summary{font-size:.82rem; font-weight:500; margin-top:.3rem; cursor:pointer;}
+.rank-details input{margin-top:.3rem;}
 .name-cell input{width:100%;}
 
 /* Атрибут hidden обязан скрывать всегда: .field/.check/.consent-box задают display и иначе перебивают браузерный display:none. */
